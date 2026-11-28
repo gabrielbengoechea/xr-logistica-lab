@@ -32,8 +32,12 @@ export const SOL = (() => {
   const horizontal = new THREE.Vector3(-0.934, 0, 0.358).normalize();
   return horizontal.multiplyScalar(Math.cos(altura)).add(new THREE.Vector3(0, Math.sin(altura), 0)).normalize();
 })();
-/** Color de la luz del sol que llega a la estación, enrojecida por atravesar la atmósfera casi de canto. */
-export const COLOR_SOL = new THREE.Color(1.0, 0.66, 0.40);
+/**
+ * Color de la luz del sol que llega a la estación. Abajo, en el Río de la Plata, ya se puso; pero a 400 km de
+ * altura el horizonte baja unos 20°, así que la estación lo ve a ~17° y su luz no cruza la atmósfera de canto:
+ * llega casi blanca. (Antes era anaranjada, como en el suelo, y el exterior se veía de cartón.)
+ */
+export const COLOR_SOL = new THREE.Color(1.0, 0.965, 0.915);
 
 const VERT_TIERRA = `
   varying vec3 vMundo;
@@ -327,6 +331,13 @@ function crearSol(distancia = 2200) {
  * Simplificación: solo se mueven el sol del cielo y el terminador de la Tierra; la luz de la estación queda en
  * el atardecer de siempre y el terreno no se corre (Uruguay sigue a la vista).
  */
+/**
+ * Fase de la órbita para las caminatas espaciales. Una EVA se planifica de día orbital: con sol, el astronauta
+ * ve dónde agarra y las piezas no se enfrían de más. Entre que se prepara el traje y se despresuriza la esclusa
+ * pasa tiempo de órbita, así que al salir el sol ya está alto, del lado este (el de la esclusa), y abajo es de
+ * día. Al volver a entrar se vuelve al atardecer de siempre.
+ */
+export const FASE_EVA = 3.96;
 export const PERIODO_ORBITA_MIN = 92;
 export const SEGUNDOS_POR_VUELTA = 30;
 export const FACTOR_ORBITA = Math.round((PERIODO_ORBITA_MIN * 60) / SEGUNDOS_POR_VUELTA);
@@ -358,6 +369,7 @@ export function crearEntornoOrbital(texturas) {
   let angulo = 0;
   let fase = 0;
   let acelerada = false;
+  let transito = null;
   const aplicarSol = () => {
     direccionSol(fase, malla.material.uniforms.uSol.value);
     sol.position.copy(malla.material.uniforms.uSol.value).multiplyScalar(2200);
@@ -384,9 +396,31 @@ export function crearEntornoOrbital(texturas) {
       acelerada = !!si;
       if (!acelerada) { fase = 0; aplicarSol(); }
     },
+    /** Fase de la órbita (radianes): 0 es el atardecer de siempre. */
+    get fase() { return fase; },
+    /**
+     * Lleva la órbita a una fase (la misión EVA la usa: las caminatas se planifican de día orbital). Si `segundos`
+     * es mayor que 0, el sol se mueve hasta ahí en ese tiempo (se ve pasar el amanecer orbital).
+     */
+    irAFase(destino, segundos = 0) {
+      const TAU = Math.PI * 2;
+      destino = ((destino % TAU) + TAU) % TAU;
+      if (segundos <= 0) { fase = destino; transito = null; aplicarSol(); return; }
+      let d = destino - fase;
+      if (d < 0) d += TAU;                                  // siempre hacia adelante, como la órbita
+      transito = { desde: fase, delta: d, t: 0, segundos };
+    },
+    /** true mientras el sol se mueve hacia una fase pedida con irAFase. */
+    get enTransito() { return !!transito; },
     /** La deriva es lenta y se detiene a los 6°: Uruguay no se va de la vista durante la sesión. */
     actualizar(dt) {
-      if (acelerada) { fase = (fase + (Math.PI * 2 * dt) / SEGUNDOS_POR_VUELTA) % (Math.PI * 2); aplicarSol(); }
+      if (transito) {
+        transito.t = Math.min(transito.segundos, transito.t + dt);
+        const k = transito.t / transito.segundos;
+        fase = (transito.desde + transito.delta * (k * k * (3 - 2 * k))) % (Math.PI * 2);
+        aplicarSol();
+        if (k >= 1) transito = null;
+      } else if (acelerada) { fase = (fase + (Math.PI * 2 * dt) / SEGUNDOS_POR_VUELTA) % (Math.PI * 2); aplicarSol(); }
       const tope = THREE.MathUtils.degToRad(DERIVA_MAX);
       if (angulo >= tope) return;
       angulo = Math.min(tope, angulo + THREE.MathUtils.degToRad(DERIVA_POR_MINUTO) * dt / 60);

@@ -21,17 +21,18 @@
 // calculados en el shader, sin luces de escena); las partes que se mueven (dos alas, dos antenas) suman una
 // malla cada una y comparten el material. El grupo solo se dibuja en la caminata y desde la Cúpula.
 import * as THREE from 'three';
+import { GLSL_SOMBRA } from './sombra.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SistemaColisiones } from './colisiones.js';
 import { dibujarBandera } from './bandera.js';
 
 const COLOR = {
-  blanco: 0xd9dbd6, manta: 0xc9c2ad, gris: 0x7b838d, oscuro: 0x2b3038, amarillo: 0xf2b705, dorado: 0xb8893a,
+  blanco: 0xd9dbd6, manta: 0xc9c2ad, gris: 0x7b838d, oscuro: 0x2b3038, amarillo: 0xdfa713, dorado: 0xb8893a,
   azul: 0x0038a8, rojo: 0xff2a1a, verde: 0x21e06a, luz: 0xffffff, radiador: 0xeeeeea, celda: 0x0a1030,
   aluminio: 0xb4bac2, acero: 0x8c939b, compuesto: 0x3c4148, vidrio: 0x0c1218, ambar: 0xffa424, beta: 0xe6e2d6,
 };
 /** Tipo de superficie por vértice: decide el material en el shader. */
-const TIPO = { normal: 0, luz: 1, baliza: 2, celda: 3, manta: 4, metal: 5, radiador: 6, vidrio: 7, senal: 8 };
+const TIPO = { normal: 0, luz: 1, baliza: 2, celda: 3, manta: 4, metal: 5, radiador: 6, vidrio: 7, senal: 8, dorso: 9 };
 
 /** Cascos por módulo: [z0, z1, radio]. Los radios envuelven la geometría interior medida. */
 export const CASCOS = [
@@ -386,10 +387,15 @@ const enRect = (r, u, v) => [r[0] + (r[2] - r[0]) * u, r[1] + (r[3] - r[1]) * v]
 
 // ----------------------------------------------------------------------------------------------- material
 
-function crearMaterial(sol, colorSol, atlas) {
+function crearMaterial(sol, colorSol, atlas, sombra = null) {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    uniforms: { uSol: { value: sol.clone() }, uSolColor: { value: new THREE.Vector3(colorSol.r, colorSol.g, colorSol.b) }, uTiempo: { value: 0 }, uAtlas: { value: atlas } },
+    defines: sombra ? { CON_SOMBRA: '' } : {},
+    uniforms: {
+      uSol: { value: sol.clone() }, uSolColor: { value: new THREE.Vector3(colorSol.r, colorSol.g, colorSol.b) }, uTiempo: { value: 0 }, uAtlas: { value: atlas },
+      uLuzSol: { value: 1 },      // 1 a pleno sol, 0 en el eclipse (la estación pasa por la sombra de la Tierra)
+      ...(sombra || {}),
+    },
     vertexShader: `
       attribute vec3 aColor;
       attribute float aTipo;
@@ -404,7 +410,18 @@ function crearMaterial(sol, colorSol, atlas) {
       }`,
     fragmentShader: `
       precision highp float;
-      uniform vec3 uSol; uniform vec3 uSolColor; uniform float uTiempo; uniform sampler2D uAtlas;
+      uniform vec3 uSol; uniform vec3 uSolColor; uniform float uTiempo; uniform sampler2D uAtlas; uniform float uLuzSol;
+      #ifdef CON_SOMBRA
+      ${GLSL_SOMBRA}
+      #endif
+      // Relieve sin texturas: la normal se inclina según cómo cambia una altura h entre píxeles vecinos.
+      vec3 relieve(vec3 pos, vec3 nn, float h) {
+        vec3 dpx = dFdx(pos), dpy = dFdy(pos);
+        vec3 r1 = cross(dpy, nn), r2 = cross(nn, dpx);
+        float det = dot(dpx, r1);
+        vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+        return normalize(abs(det) * nn - grad);
+      }
       varying vec3 vN; varying vec3 vC; varying float vT; varying vec2 vUv; varying vec3 vW; varying vec2 vS; varying vec3 vP;
 
       float azar(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -485,7 +502,13 @@ ${CASCOS.map((c) => `        s *= sombraCilindro(p, l, ${(c.radio * 0.975).toFix
           float wq = max(fwidth(vS.x), fwidth(vS.y));
           float punto = (1.0 - smoothstep(0.0045 - wq, 0.0045 + wq, length(q))) * (1.0 - smoothstep(0.002, 0.006, wq));
           base *= 1.0 - 0.32 * costura - 0.16 * punto;
-          base *= 0.95 + 0.07 * ruido(vP * 2.3);
+          float r1 = ruido(vP * 2.3);
+          base *= 0.95 + 0.07 * r1;
+          // arrugas de la tela y del acolchado: relieve de pocos milímetros, que se apaga cuando queda más chico que
+          // el píxel (de lejos no titila)
+          float cerca = 1.0 - smoothstep(0.004, 0.02, wq);
+          float alto = (ruido(vP * 14.0 + r1) * 0.0012 + punto * 0.0016 - costura * 0.0018) * cerca;
+          n = relieve(vW, n, alto * 9.0);
           esp = 0.05 + 0.03 * h; expo = 9.0;
         } else if (vT > 4.5 && vT < 5.5) {
           // Metal (aluminio, acero): un poco más de brillo y un desgaste suave
@@ -502,21 +525,45 @@ ${CASCOS.map((c) => `        s *= sombraCilindro(p, l, ${(c.radio * 0.975).toFix
         } else if (vT > 7.5 && vT < 8.5) {
           base = texture2D(uAtlas, vS).rgb;                               // señales: atlas
           esp = 0.03;
+        } else if (vT > 8.5) {
+          // dorso de las alas: kapton bronce, con la huella de cada celda, las pistas de cobre del cableado cada
+          // 4 celdas y algo de brillo satinado. Antes era un naranja liso, de juguete.
+          vec2 g = fract(vUv);
+          vec2 w = max(fwidth(vUv), vec2(1e-4));
+          float borde = 1.0 - (smoothstep(0.03 - w.x, 0.03 + w.x, g.x) * smoothstep(0.03 - w.y, 0.03 + w.y, g.y));
+          float pista = 1.0 - smoothstep(0.06 - w.x, 0.06 + w.x, abs(fract(vUv.x / 4.0 + 0.5) - 0.5) * 4.0);
+          float detalle = clamp(1.6 - 9.0 * max(w.x, w.y), 0.0, 1.0);
+          base = vec3(0.30, 0.20, 0.085) * (0.9 + 0.2 * azar(floor(vUv)));
+          base = mix(base, vec3(0.20, 0.13, 0.06), borde * 0.6 * detalle);
+          base = mix(base, vec3(0.42, 0.26, 0.12), pista * 0.5 * detalle);
+          esp = 0.18; expo = 10.0;
         }
         // Luz estable para la caminata: solo depende de la posición de la superficie y del sol, salvo un brillo
         // especular chico. Nada cambia de golpe al mover la cabeza ni entre un ojo y el otro.
         float ns = dot(n, uSol);
         float d = smoothstep(-0.05, 0.25, ns) * max(ns, 0.0) + smoothstep(-0.05, 0.25, ns) * 0.04;   // terminador suave
-        d *= sombraCascos(vW, uSol);
+        float sombra = sombraCascos(vW, uSol);
+        #ifdef CON_SOMBRA
+        sombra = min(sombra, sombraMapa(vW, n, ns));
+        #endif
+        d *= sombra * uLuzSol;
         float tierra = max(-n.y, 0.0) * 0.5 + 0.25;                    // resplandor de la Tierra, de abajo y de los costados
-        vec3 luz = uSolColor * d * 1.35 + vec3(0.10, 0.16, 0.28) * tierra * 0.55 + vec3(0.045, 0.05, 0.06);
+        // En el espacio la sombra es casi negra: solo queda el resplandor de la Tierra (más fuerte de día, debajo) y
+        // un mínimo para que en el visor nada quede ilegible.
+        vec3 luz = uSolColor * d * 1.12 + vec3(0.10, 0.16, 0.28) * tierra * (0.30 + 0.35 * uLuzSol) + vec3(0.028, 0.031, 0.038);
         vec3 c = base * luz;
         // Especular ancho y débil: con exponentes altos el brillo era una mancha chica que se deslizaba por las caras
         // al mover la cabeza, distinta en cada ojo. El vidrio refleja además un poco del azul de la Tierra.
         vec3 v = normalize(cameraPosition - vW);
-        float brillo = pow(max(dot(n, normalize(v + uSol)), 0.0), expo) * smoothstep(0.0, 0.2, ns);
+        float brillo = pow(max(dot(n, normalize(v + uSol)), 0.0), expo) * smoothstep(0.0, 0.2, ns) * sombra * uLuzSol;
         c += uSolColor * brillo * esp;
         if (vT > 6.5 && vT < 7.5) c += vec3(0.05, 0.08, 0.14) * pow(1.0 - max(dot(n, v), 0.0), 3.0);
+        if ((vT > 4.5 && vT < 5.5) || (vT > 5.5 && vT < 6.5)) {
+          // el metal y los radiadores reflejan la Tierra de abajo (y el negro del espacio arriba), más de canto
+          vec3 rm = reflect(-v, n);
+          float fm = 0.06 + 0.45 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+          c += vec3(0.05, 0.075, 0.12) * smoothstep(0.05, -0.4, rm.y) * fm * (vT > 5.5 ? 1.4 : 1.0);
+        }
         if (celda > 0.5) {
           // vidrio de las celdas: refleja la Tierra (abajo) y casi nada del espacio (arriba), más cuanto más rasante
           vec3 rr = reflect(-v, n);
@@ -764,8 +811,11 @@ function alaSolar() {
     const uv = g.getAttribute('uv');
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 8, uv.getY(i) * 33);
     a.sumar(g, COLOR.celda, TIPO.celda, new THREE.Matrix4().makeTranslation(lado * 1.02, 4.0, 0));
-    // dorso de la manta (kapton): no se ve negro desde atrás
-    a.sumar(new THREE.PlaneGeometry(1.6, 6.6).rotateY(Math.PI), COLOR.dorado, TIPO.normal, new THREE.Matrix4().makeTranslation(lado * 1.02, 4.0, -0.006));
+    // dorso de la manta (kapton): bronce apagado con la grilla de las celdas y el cableado (ver el shader)
+    const gd = new THREE.PlaneGeometry(1.6, 6.6);
+    const uvd = gd.getAttribute('uv');
+    for (let i = 0; i < uvd.count; i++) uvd.setXY(i, uvd.getX(i) * 8, uvd.getY(i) * 33);
+    a.sumar(gd.rotateY(Math.PI), COLOR.dorado, TIPO.dorso, new THREE.Matrix4().makeTranslation(lado * 1.02, 4.0, -0.006));
     // marco, travesaños y bisagras en cada unión
     a.caja(0.04, 6.7, 0.04, COLOR.aluminio, [lado * 1.84, 4.0, 0], [0, 0, 0], TIPO.metal);
     a.caja(0.04, 6.7, 0.04, COLOR.aluminio, [lado * 0.2, 4.0, 0], [0, 0, 0], TIPO.metal);
@@ -930,12 +980,12 @@ function traje(R) {
  *            traje: THREE.Mesh, paneles: SolarPanelController, antenas: AntennaController, actualizar: (dt: number) => void,
  *            material: THREE.ShaderMaterial, anclajes: THREE.Vector3[]}}
  */
-export function crearExterior(sol, colorSol) {
+export function crearExterior(sol, colorSol, sombra = null) {
   const grupo = new THREE.Group();
   grupo.name = 'Exterior_Artigas1';
   const atlas = crearAtlas();
   const R = atlas.rect;
-  const material = crearMaterial(sol, colorSol, atlas.tex);
+  const material = crearMaterial(sol, colorSol, atlas.tex, sombra);
   const colisiones = new SistemaColisiones(0.5);
   const I = new THREE.Matrix4();
   const a = new Armado();
@@ -1216,6 +1266,8 @@ export function crearExterior(sol, colorSol) {
   mallaTraje.name = 'Traje_EVA';
   return {
     grupo, colisiones, pasamanos: barandas, traje: mallaTraje, paneles, antenas, material, anclajes, atlas: atlas.tex,
+    /** Lo que se mueve y proyecta sombra: si cambia, se vuelve a dibujar el mapa de sombra (js/sombra.js). */
+    moviles: [...paneles.alas, base, platoPrincipal, base2, plato2],
     actualizar(dt) {
       material.uniforms.uTiempo.value += dt;
       paneles.actualizar(dt);

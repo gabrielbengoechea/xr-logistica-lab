@@ -2,10 +2,11 @@
 // seguridad. El exterior y el interior son el mismo espacio: la esclusa está donde corresponde y la
 // orientación del astronauta se conserva al cruzarla.
 import * as THREE from 'three';
+import { CuerdaVerlet, crearMallaCuerda } from './cuerda.js';
 import { COLORES, PanelVR } from './paneles.js';
 import { crearMascaraOcular } from './confort.js';
 import { formatoTiempo } from './actividades.js';
-import { ESCLUSA } from './exterior.js';
+import { CASCOS, ESCLUSA } from './exterior.js';
 import { giroHacia } from './vista.js';
 
 /** Al salir, la vista se orienta hacia este punto del casco de la estación (B17): a lo largo del cuerpo de la
@@ -30,20 +31,47 @@ export const PARAMETROS_EVA = {
 const _v = new THREE.Vector3();
 const _c = new THREE.Vector3();
 const _m = new THREE.Vector3();
+const _a3 = [0, 0, 0], _b3 = [0, 0, 0];
 
 /** Cable de seguridad: une el anclaje de la esclusa con la cintura y no deja que el astronauta se aleje. */
 export class TetherSystem {
-  /** @param {THREE.Scene} escena @param {THREE.Vector3} ancla @param {typeof PARAMETROS_EVA} p */
-  constructor(escena, ancla, p = PARAMETROS_EVA) {
+  /**
+   * @param {THREE.Scene} escena @param {THREE.Vector3} ancla @param {typeof PARAMETROS_EVA} p
+   * @param {{material?: THREE.Material, cilindros?: {r: number, z0: number, z1: number}[], colisiones?: {puntoMasCercano: Function}}} [o]
+   *   Con `material` el cable es una cuerda con física (js/cuerda.js) que recibe el sol y la sombra del exterior.
+   */
+  constructor(escena, ancla, p = PARAMETROS_EVA, o = {}) {
     this.ancla = ancla.clone();
     this.p = p;
     this.distancia = 0;
     this.tenso = false;
     this.avisando = false;
-    this._puntos = new Float32Array(20 * 3);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(this._puntos, 3));
-    this.linea = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xf2b705 }));
+    if (o.material) {
+      this.cuerda = new CuerdaVerlet(44);
+      this.cuerda.cilindros = (o.cilindros || []).map((c) => ({ r: c.r + 0.03, z0: c.z0, z1: c.z1 }));
+      if (o.colisiones) {
+        const cerca = new THREE.Vector3();
+        this.cuerda.empujar = (pt) => {
+          const d = o.colisiones.puntoMasCercano(pt, 0.03, cerca);
+          if (d < 0.018 && d > 1e-5) pt.sub(cerca).multiplyScalar(0.018 / d).add(cerca);
+        };
+      }
+      this.linea = crearMallaCuerda(this.cuerda, 0.0065, o.material, (g, n) => {
+        // atributos que pide el material del exterior: color (amarillo del cable), tipo y coordenadas
+        const color = new THREE.Color(0xd99a12);
+        const c = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) { c[i * 3] = color.r; c[i * 3 + 1] = color.g; c[i * 3 + 2] = color.b; }
+        g.setAttribute('aColor', new THREE.BufferAttribute(c, 3));
+        g.setAttribute('aTipo', new THREE.BufferAttribute(new Float32Array(n).fill(5), 1));
+        g.setAttribute('aSup', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+      });
+    } else {
+      this._puntos = new Float32Array(20 * 3);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(this._puntos, 3));
+      this.linea = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xf2b705 }));
+    }
     this.linea.name = 'Cable_Seguridad';
     this.linea.frustumCulled = false;
     this.linea.visible = false;
@@ -76,8 +104,15 @@ export class TetherSystem {
     return this.tenso;
   }
 
-  /** Dibuja el cable con la holgura que le sobra. */
-  dibujar(cintura) {
+  /** Dibuja el cable: con física si es una cuerda, o con la holgura que le sobra si es una línea. */
+  dibujar(cintura, dt = 1 / 72) {
+    if (this.cuerda) {
+      _a3[0] = this.ancla.x; _a3[1] = this.ancla.y; _a3[2] = this.ancla.z;
+      _b3[0] = cintura.x; _b3[1] = cintura.y; _b3[2] = cintura.z;
+      this.cuerda.paso(Math.min(dt, 1 / 30), _a3, _b3);
+      this.linea.actualizarForma();
+      return;
+    }
     const holgura = Math.max(0, this.p.cable - this.distancia) * 0.16;
     _c.addVectors(this.ancla, cintura).multiplyScalar(0.5);
     _c.y -= holgura;
@@ -195,7 +230,11 @@ export class EVAController {
     this.p = PARAMETROS_EVA;
     this.afuera = false;
     this.tiempo = 0;
-    this.cable = new TetherSystem(escena, ESCLUSA.ancla, this.p);
+    this.cable = new TetherSystem(escena, ESCLUSA.ancla, this.p, {
+      material: exterior.material,
+      cilindros: CASCOS.map((c) => ({ r: c.radio, z0: c.z0, z1: c.z1 })),
+      colisiones: exterior.colisiones,
+    });
     this._avisoReloj = 0;
     this._hudReloj = 0;
     // borde del casco: oscurece la periferia por ángulo desde el eje de cada ojo (igual en los dos ojos)
@@ -311,7 +350,7 @@ export class EVAController {
     _c.y -= 0.45;                                              // el enganche va en la cintura
     const tenso = this.cable.limitar(_c, this.rig.position, this.loco.velocidad, dt);
     if (tenso) { _c.copy(cabeza); _c.y -= 0.45; this.camara.updateWorldMatrix(true, false); }
-    this.cable.dibujar(_c);
+    this.cable.dibujar(_c, dt);
     this._avisoReloj -= dt;
     if (this.cable.avisando && this._avisoReloj <= 0) {
       this._avisoReloj = 2.2;

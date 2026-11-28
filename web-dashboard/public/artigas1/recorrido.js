@@ -24,7 +24,8 @@ import { crearRealismoInterior } from './js/interior.js';
 import { Locomocion0G } from './js/locomocion.js';
 import { Manos, POSES } from './js/manos.js';
 import { crearBiblioteca, crearEntorno } from './js/materiales.js';
-import { cargarTexturasTierra, crearEntornoOrbital, COLOR_SOL, SOL } from './js/entorno.js';
+import { cargarTexturasTierra, crearEntornoOrbital, COLOR_SOL, FASE_EVA, SOL, TIERRA } from './js/entorno.js';
+import { SombraSolar, luzDelSol } from './js/sombra.js';
 import { CATEGORIAS, crearEtiquetas } from './js/etiquetas.js';
 import { SistemaFlotantes } from './js/flotantes.js';
 import { FabricaHerramientas, REEMPLAZOS, agarreLibre, agarrePlano } from './js/herramientas.js';
@@ -192,6 +193,8 @@ let texTierraCargadas = null;
 let portales = null;
 /** Velcro, cables, bolsas y objetos atados del interior (js/interior.js). */
 let realismo = null;
+/** Sombras del sol en el exterior (js/sombra.js). */
+let sombraSolar = null;
 let inspecciones = null;
 let exterior = null;
 /** @type {EVAController | null} */
@@ -614,8 +617,12 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   orbital = crearEntornoOrbital(texTierra);
   scene.add(orbital.grupo);
   portales.agregarDeAfuera(orbital.grupo);
-  exterior = crearExterior(SOL, COLOR_SOL);
+  sombraSolar = new SombraSolar(renderer, scene);
+  exterior = crearExterior(SOL, COLOR_SOL, sombraSolar.uniforms);
   scene.add(exterior.grupo);
+  sombraSolar.proyectar(exterior.grupo);
+  // la caja que cubre el mapa: la estación con margen para el giro de las alas y el brazo
+  sombraSolar.cubrir(new THREE.Box3().setFromObject(exterior.grupo).expandByScalar(1.5));
   for (const p of exterior.pasamanos) estacion.barandas.segmentos.push(p);
 
   sistemasActivos.push(estacion.colisiones, ...estacion.escotillas.map((e) => e.colision), exterior.colisiones);
@@ -890,10 +897,13 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
     objetivo: () => (gestor.activa && gestor.activa.pasoActual ? gestor.activa.pasoActual.texto : 'Caminata libre · el mapa se abre con el gatillo izquierdo'),
     alCambiar: (fase) => {
       navegacion.cancelar();
+      // la caminata es de día orbital (con la pantalla en negro de la esclusa: no se ve el salto del sol)
+      if (!orbital.acelerada) orbital.irAFase(fase === 'afuera' ? FASE_EVA : 0);
       gestor.evento('eva', { fase });
       avisar(fase === 'afuera' ? 'Estás afuera. Avanzá de pasamanos en pasamanos.' : 'De vuelta en el Nodo Montevideo', 'ok');
     },
   });
+  sombraSolar.proyectar(eva.cable.linea);                // el cable también hace sombra sobre el casco
   mapa = new MapaEstacion({ paneles, escena: scene, camara: camera, navegacion, gestor, acciones: { guiar, trasladar, iniciar: iniciarActividad, cancelarGuia: () => navegacion.cancelar() }, estado: () => ({ afuera: eva.afuera }) });
 
   crearTerminal('almacenamiento', V(0.86, 0.36, 0.615), Math.PI);
@@ -1004,7 +1014,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   const depuracion = {
     guanteListo, manosPoses: POSES,
     THREE, renderer, scene, camera, rig, loco, estacion, etiquetas, manos, orbital, texturasTierra: () => texTierraCargadas, flotantes, ir, manosDePrueba,
-    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, realismo: () => realismo, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
+    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, realismo: () => realismo, sombraSolar: () => sombraSolar, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
     acciones: { guiar, trasladar, iniciarActividad, avisar, reunirHerramientas, mostrarBienvenida, empezarPractica, mostrarPanelSesion, nuevoEstudiante }, induccion, panelBienvenida, panelPractica, aviso, panelInforme, teclas,
     sesion, panelSesion, reinicio, progresoLocal, ambiente, extra: depuracionExtra,
     avanzar: (dt = 1 / 72, dibujar = false) => cuadro(0, null, dt, !dibujar),
@@ -1444,6 +1454,15 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
     lotes.actualizar();                                // al final: ya se movió todo lo que se mueve
     orbital.actualizar(dt);
     if (realismo) realismo.actualizar(dt);
+    if (exterior.grupo.visible) {
+      // el sol del exterior sigue al de la órbita (también acelerada) y se apaga cuando la Tierra lo tapa
+      const sol = orbital.tierra.material.uniforms.uSol.value;
+      const u = exterior.material.uniforms;
+      u.uSol.value.copy(sol);
+      u.uLuzSol.value = luzDelSol(ESCLUSA.exterior, sol, TIERRA);
+      exterior.paneles.orientar(Math.atan2(sol.x, sol.z));          // las alas siguen al sol
+      sombraSolar.actualizar(dt, sol, exterior.moviles);
+    }
     if (depuracionExtra.alCuadroOrbita) depuracionExtra.alCuadroOrbita(dt);
     telemetria.enVisor = enVisor;
     telemetria.actualizar(dt);
