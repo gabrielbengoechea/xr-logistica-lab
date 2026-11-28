@@ -26,6 +26,9 @@ import { Manos, POSES } from './js/manos.js';
 import { crearBiblioteca, crearEntorno } from './js/materiales.js';
 import { cargarTexturasTierra, crearEntornoOrbital, COLOR_SOL, FASE_EVA, SOL, TIERRA } from './js/entorno.js';
 import { SombraSolar, luzDelSol } from './js/sombra.js';
+import { CinematicaBrazo, ControlBrazo, crearMallaBrazo } from './js/brazo.js';
+import { BULONES, MundoAla, ORDEN_CRUZ } from './js/mision-ala.js';
+import { EstacionRobotica, POSE_PLEGADO } from './js/estacion-robotica.js';
 import { CATEGORIAS, crearEtiquetas } from './js/etiquetas.js';
 import { SistemaFlotantes } from './js/flotantes.js';
 import { FabricaHerramientas, REEMPLAZOS, agarreLibre, agarrePlano } from './js/herramientas.js';
@@ -41,7 +44,7 @@ import { Inspecciones } from './js/inspeccion.js';
 import { LUGAR, Navegacion, rutaExterior, rutaInterior } from './js/navegacion.js';
 import { MapaEstacion } from './js/mapa.js';
 import { TabletLogistica } from './js/tablet.js';
-import { ESCLUSA, PUNTOS_EXTERIORES, RUTAS_EXTERIORES, crearExterior } from './js/exterior.js';
+import { ESCLUSA, PUNTOS_EXTERIORES, RUTAS_EXTERIORES, SITIO_ALA, UCP, crearExterior, tocaAla } from './js/exterior.js';
 import { CAPA_TERCERA_PERSONA, EVAController, StationTransitionManager } from './js/eva.js';
 import { Confort, ORDEN_TUNEL } from './js/confort.js';
 import { PARAMETROS_AVISO, UbicadorCartel, distanciaLibre, siempreVisible } from './js/avisos.js';
@@ -195,6 +198,10 @@ let portales = null;
 let realismo = null;
 /** Sombras del sol en el exterior (js/sombra.js). */
 let sombraSolar = null;
+/** Brazo robótico, misión del ala solar y estación robótica de la Cúpula. */
+let brazo = null, mundoAla = null, robotica = null;
+/** Lo que pide el operador al brazo en este cuadro (sticks o teclado). */
+const entradaBrazo = { x: 0, y: 0, z: 0, giro: 0 };
 let inspecciones = null;
 let exterior = null;
 /** @type {EVAController | null} */
@@ -748,6 +755,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   /** Nombre de un objeto para la telemetría: el código de la carga o el tipo de herramienta. */
   const nombreTelemetria = (f) => (f.datos && f.datos.codigo) || f.tipo || f.malla.name;
   flotantes.alSoltar = (f) => {
+    if (f.tipo === 'ucp') { mundoAla.soltada(f); return; }
     if (f.tipo === 'contenedor' || f.tipo === 'filtro' || (f.datos && f.datos.herramienta)) telemetria.registrar('release', nombreTelemetria(f));
     if (f.tipo === 'filtro') { cambioFiltro.soltado(f); return; }
     if (f.tipo !== 'contenedor') return;
@@ -787,6 +795,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
     telemetria.registrar('strap', f.datos.codigo, h ? h.codigo : null, correcto ? null : 'hueco equivocado');
   };
   flotantes.alTomar = (f) => {
+    if (f.tipo === 'ucp') { mundoAla.tomada(f); return; }
     if (f.tipo === 'contenedor' || f.tipo === 'filtro' || (f.datos && f.datos.herramienta)) telemetria.registrar('grab', nombreTelemetria(f));
     if (f.tipo === 'filtro') cambioFiltro.tomado(f);
     if (f.tipo === 'contenedor' && f.datos.hueco) {
@@ -804,10 +813,72 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
     if (tipo === 'herramienta_incorrecta') telemetria.registrar('snap_fail', datos.punto, datos.pide, `herramienta incorrecta: ${datos.herramienta}`);
     if (tipo === 'pista') { telemetria.pistas++; telemetria.registrar('hint', datos.punto, null, datos.texto); }
     if (tipo === 'inspeccion') { sonido.tocar('ok'); manos.vibrarTodas(0.6, 60); }
+    // la verificación del repuesto: si todavía no está listo, el punto vuelve a cero para reintentar
+    if (tipo === 'inspeccion' && datos.punto === 'ucp_prueba' && mundoAla && !mundoAla.verificar()) {
+      const p = inspecciones.punto('ucp_prueba');
+      p.hecho = false; p.avance = 0; p.dibujado = -1;
+    }
   });
   for (const [id, p] of Object.entries(PUNTOS_TALLER)) inspecciones.agregar(id, p.posicion, p.herramienta, p.segundos, p.texto);
   estacion.grupo.add(crearTapaTablero(PUNTOS_TALLER.tapa_tablero.posicion));
   for (const [id, p] of Object.entries(PUNTOS_EVA)) inspecciones.agregar(id, PUNTOS_EXTERIORES[id], p.herramienta, p.segundos, p.texto);
+  // ---- brazo robótico BR-1 y misión del ala solar (js/brazo.js, js/mision-ala.js, js/estacion-robotica.js)
+  {
+    const cin = new CinematicaBrazo(SITIO_ALA.base);
+    // zona de exclusión: los tramos del brazo no se acercan a menos de 10 cm de la estación ni de las antenas
+    const antenaFija = [new THREE.Vector3(0, 2.32, -3.2), new THREE.Vector3(0, 3.92, -3.2)];
+    const cercaSeg = new THREE.Vector3(), punto = new THREE.Vector3();
+    const choque = (puntos) => {
+      const c = exterior.colisiones, antes = c.activo;
+      c.activo = true;
+      let que = '';
+      for (const p of puntos) {
+        que = tocaAla(p, exterior.paneles);
+        if (que) break;
+        // la caja fija de las alas (para el astronauta) no cuenta: el ala se mide arriba con su ángulo real
+        if (c.puntoMasCercano(p, 0.1, punto) !== Infinity && !(Math.abs(punto.y) > 3.4 && Math.hypot(punto.x, punto.z + 6.8) < 2.0)) { que = punto.y > 2.3 && Math.abs(punto.z + 6.7) < 0.3 ? 'mástil del ala' : punto.y > 2.2 ? 'viga y equipos' : 'casco'; break; }
+        const t = THREE.MathUtils.clamp(p.y - 2.32, 0, 1.6) / 1.6;
+        cercaSeg.lerpVectors(antenaFija[0], antenaFija[1], t);
+        if (Math.hypot(p.x - cercaSeg.x, p.z - cercaSeg.z) < 0.1 && p.y < 3.95) { que = 'antena'; break; }
+      }
+      c.activo = antes;
+      return que;
+    };
+    const control = new ControlBrazo(cin, { choque, pisoY: 2.5 });
+    control.fijar(POSE_PLEGADO);
+    const malla = crearMallaBrazo(exterior.material, SITIO_ALA.base);
+    malla.aplicar(control.q);
+    malla.raiz.userData.mision = true;            // equipo de la misión: no cuenta en el presupuesto de mallas fijas
+    exterior.grupo.add(malla.raiz);
+    sombraSolar.proyectar(malla.raiz);
+    exterior.moviles.push(...malla.moviles);
+    brazo = { control, malla };
+    let choquesVistos = 0;
+    mundoAla = new MundoAla({
+      grupo: exterior.grupo, material: exterior.material, flotantes, malla, control, paneles: exterior.paneles,
+      emitir: (tipo, d = {}) => {
+        gestor.evento(tipo, d);
+        if (['captura', 'apoyada', 'tomada', 'tomada_del_brazo'].includes(tipo)) telemetria.registrar(tipo === 'apoyada' ? 'snap_ok' : 'grab', d.serie || '', d.lugar || d.desde || null, d.por || null);
+        if (['sobretorque', 'bulon_orden', 'riesgo', 'cordon', 'verificacion_fallida'].includes(tipo)) { telemetria.registrar('snap_fail', 'ala_solar', tipo, d.motivo || null); sonido.tocar('error'); manos.vibrarTodas(0.8, 120); }
+        if (['bulon_flojo', 'bulon_ajustado', 'conectado', 'desconectado', 'verificada', 'apoyada', 'en_entrega'].includes(tipo)) sonido.tocar('ok');
+      },
+    });
+    for (const u of Object.values(mundoAla.unidades)) { sombraSolar.proyectar(u.grupo); exterior.moviles.push(u.grupo); u.flotante.siempreVisible = true; }
+    sombraSolar.proyectar(mundoAla.conector);
+    robotica = new EstacionRobotica({ escena: scene, renderer, control, malla, mundo: mundoAla, sonido, avisar });
+    robotica.mision = {
+      activa: () => gestor.activa && gestor.activa.id === 'ala_solar',
+      paso: () => (gestor.activa && gestor.activa.id === 'ala_solar' && gestor.activa.pasoActual ? gestor.activa.pasoActual.texto : ''),
+      iniciar: () => iniciarActividad('ala_solar'),
+    };
+    robotica.verEnCamaras(exterior.grupo, orbital.grupo);
+    paneles.agregar(robotica.panel);
+    portales.agregar(robotica.panel.malla, robotica.panel.malla.position);
+    // verificación: el inspector apuntado al frente de la unidad del puesto
+    inspecciones.agregar('ucp_prueba', SITIO_ALA.puesto.clone().add(new THREE.Vector3(UCP.ancho / 2 + 0.02, 0.04, -0.06)), 'inspector', 2.0, 'Verificá la unidad con el inspector');
+    // control de choques del brazo para la misión: cada vez que entra en la zona de exclusión
+    robotica.alChocar = () => { if (control.choques > choquesVistos) { choquesVistos = control.choques; gestor.evento('zona_exclusion', { que: control.bloqueo.replace('zona de exclusión: ', '') }); } };
+  }
   // ---- minijuego A: descarga del carguero en Colonia (js/descarga.js)
   descarga = new DescargaCarguero({ contenedores: inventario.contenedores, escotilla: estacion.escotillas.find((e) => e.malla.name === 'C_Escotilla_HaciaCarguero') });
   descarga.alIgualar = () => { sonido.tocar('ok'); avisar('Presión igualada: ya se puede abrir la escotilla', 'ok'); gestor.evento('presion_igualada', {}); };
@@ -874,6 +945,11 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   terminales.push(pantallaSoporte);
   definirActividades(gestor, {
     inventario, inspecciones, balance, descarga, filtro: cambioFiltro,
+    ala: {
+      preparar: () => { mundoAla.reiniciar(); brazo.control.fijar(POSE_PLEGADO); inspecciones.activar(['ucp_prueba']); },
+      limpiar: (tipo) => { if (tipo === 'abandono') { mundoAla.reiniciar(); brazo.control.fijar(POSE_PLEGADO); } inspecciones.activar([]); robotica.tomarControl(false); },
+      afuera: () => eva.afuera,
+    },
     escenarios: crearEscenarios({
       inventario, amarres, flotantes, descarga, balance, filtro: cambioFiltro,
       redibujar: () => { if (pantallaSoporte) pantallaSoporte.sucio = true; for (const p of Object.values(panelesDescarga || {})) p.sucio = true; },
@@ -1014,7 +1090,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   const depuracion = {
     guanteListo, manosPoses: POSES,
     THREE, renderer, scene, camera, rig, loco, estacion, etiquetas, manos, orbital, texturasTierra: () => texTierraCargadas, flotantes, ir, manosDePrueba,
-    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, realismo: () => realismo, sombraSolar: () => sombraSolar, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
+    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, realismo: () => realismo, sombraSolar: () => sombraSolar, brazo: () => brazo, mundoAla: () => mundoAla, robotica: () => robotica, entradaBrazo, SITIO_ALA, ESCLUSA, BULONES, ORDEN_CRUZ, POSE_PLEGADO, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
     acciones: { guiar, trasladar, iniciarActividad, avisar, reunirHerramientas, mostrarBienvenida, empezarPractica, mostrarPanelSesion, nuevoEstudiante }, induccion, panelBienvenida, panelPractica, aviso, panelInforme, teclas,
     sesion, panelSesion, reinicio, progresoLocal, ambiente, extra: depuracionExtra,
     avanzar: (dt = 1 / 72, dibujar = false) => cuadro(0, null, dt, !dibujar),
@@ -1320,6 +1396,30 @@ function entradaTeclado() {
   if (teclas.has('Space')) frenando = true;
 }
 
+/**
+ * Con el control del brazo tomado, los sticks (o el teclado) mueven la punta del brazo y el astronauta queda
+ * quieto. Ver js/estacion-robotica.js.
+ */
+function entradaRobotica(enVisor) {
+  const e = entradaBrazo;
+  if (enVisor) {
+    const izq = manos.mano(ajustes.zurdo ? 'right' : 'left'), der = manos.mano(ajustes.zurdo ? 'left' : 'right');
+    const zona = (v) => (Math.abs(v) > 0.15 ? v : 0);
+    if (izq) { e.x = zona(izq.ejes[0]); e.z = zona(izq.ejes[1]); }
+    if (der) { e.y = -zona(der.ejes[1]); e.giro = -zona(der.ejes[0]); }
+  } else {
+    if (teclas.has('KeyW')) e.z -= 1;
+    if (teclas.has('KeyS')) e.z += 1;
+    if (teclas.has('KeyD')) e.x += 1;
+    if (teclas.has('KeyA')) e.x -= 1;
+    if (teclas.has('KeyR')) e.y += 1;
+    if (teclas.has('KeyF')) e.y -= 1;
+    if (teclas.has('KeyQ')) e.giro += 1;
+    if (teclas.has('KeyE')) e.giro -= 1;
+  }
+  frenando = true;
+}
+
 /** Lo que hace cada herramienta mientras una mano la sostiene. */
 function usarHerramientas() {
   for (const e of escaneres) if (e.flotante.mano) e.usar(e.flotante.mano);
@@ -1328,12 +1428,20 @@ function usarHerramientas() {
     if (!f || !f.datos) continue;
     if (f.datos.haz) f.datos.haz.visible = m.gatillo > 0.3;
     if (f.tipo === 'radio' && m.gatilloNuevo) { sonido.tocar('aviso'); avisar('Control Montevideo: «Recibido, Artigas-1. Canal 2 despejado.»'); }
+    // la llave sobre los bulones de la unidad del ala (afuera)
+    if (f.tipo === 'llave' && mundoAla && eva.afuera && f.agarre && f.agarre.punta) {
+      f.malla.updateWorldMatrix(true, false);
+      const punta = f.agarre.punta.clone().applyMatrix4(f.malla.matrixWorld);
+      const r = mundoAla.usarLlave(dtHerramientas, punta, m.gatillo > 0.5);
+      if (r) mundoAla.mostrarTorque(r, camera);
+    }
   }
   for (const f of flotantes.objetos) if (f.datos && f.datos.haz && !f.mano) f.datos.haz.visible = false;
 }
 
 // Manos simuladas para probar sin visor: window.artigas1.manosDePrueba.push({ posicion, cerrada, … }).
 const manosDePrueba = [];
+let dtHerramientas = 1 / 72;
 let todasLasManos = [];
 
 // aro que marca el objeto que la mano puede tomar
@@ -1400,11 +1508,16 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
     mouse.clic = false;
     amarres.actualizar(dt, todasLasManos);              // un gatillo junto al trinquete no abre el mapa
     cambioFiltro.actualizar(dt, todasLasManos);         // ni junto a la manija de la puerta del filtro
-    if (enVisor) entradaXR(dt); else entradaTeclado();
+    entradaBrazo.x = entradaBrazo.y = entradaBrazo.z = entradaBrazo.giro = 0;
+    if (robotica && robotica.controlando && !eva.afuera) entradaRobotica(enVisor);
+    else if (enVisor) entradaXR(dt); else entradaTeclado();
     empuje.clampLength(0, 1.8);
     // --- agarre y herramientas
     flotantes.gestionarManos(dt, todasLasManos, estacion.barandas, loco.p.alcanceBaranda);
+    dtHerramientas = dt;
+    if (mundoAla) mundoAla.ocultarTorque();
     usarHerramientas();
+    if (mundoAla && eva.afuera) mundoAla.usarConector(dt, todasLasManos);
     // --- movimiento
     loco.p.aceleracion = 1.1 * ajustes.velocidad;
     loco.p.velocidadEmpuje = 1.5 * ajustes.velocidad;
@@ -1454,6 +1567,14 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
     lotes.actualizar();                                // al final: ya se movió todo lo que se mueve
     orbital.actualizar(dt);
     if (realismo) realismo.actualizar(dt);
+    if (brazo) {
+      const quiere = robotica.controlando && !eva.afuera ? robotica.entrada(entradaBrazo) : null;
+      brazo.control.actualizar(dt, quiere);
+      if (robotica.alChocar) robotica.alChocar();
+      brazo.malla.aplicar(brazo.control.q);
+      mundoAla.actualizar(dt);
+      robotica.actualizar(dt, cabeza);
+    }
     if (exterior.grupo.visible) {
       // el sol del exterior sigue al de la órbita (también acelerada) y se apaga cuando la Tierra lo tapa
       const sol = orbital.tierra.material.uniforms.uSol.value;

@@ -25,7 +25,7 @@ export const PUNTOS_EVA = {
  * inventario enseñan a leer la carga; almacenamiento, a ubicarla; descarga junta todo con RFID; balance pide
  * razonar; el taller y el filtro, procedimientos con herramientas; la EVA, seguridad.
  */
-export const RUTA_SUGERIDA = ['recepcion', 'almacenamiento', 'inventario', 'descarga', 'balance', 'mantenimiento', 'filtro', 'eva'];
+export const RUTA_SUGERIDA = ['recepcion', 'almacenamiento', 'inventario', 'descarga', 'balance', 'mantenimiento', 'filtro', 'eva', 'ala_solar'];
 
 /**
  * @param {import('./actividades.js').GestorActividades} gestor
@@ -258,5 +258,84 @@ export function definirActividades(gestor, mundo) {
       eva.alEvento(a, tipo, d);
     },
   });
+  // Misión del ala solar (js/mision-ala.js): necesita el mundo exterior con el brazo
+  if (mundo.ala) {
+    const ala = mundo.ala;
+    const PASOS_ALA = [
+      ['bloquear', 'En la estación robótica de la Cúpula, bloqueá el ala (se estaciona y se traba)'],
+      ['capturar_repuesto', 'Con el brazo, capturá el repuesto UCP-0582 en la plataforma'],
+      ['entregar', 'Llevá el repuesto con el brazo hasta el punto de entrega, junto al mástil'],
+      ['salir', 'Salí al exterior por la esclusa (tomá la llave y el inspector)'],
+      ['aflojar', 'Aflojá los 4 bulones de la UCP-0417 con la llave'],
+      ['desconectar', 'Desenchufá el conector de la unidad (grip 1 s)'],
+      ['retirar', 'Sacá la UCP-0417 y dejala en el soporte temporal'],
+      ['tomar_repuesto', 'Tomá el repuesto UCP-0582 del brazo'],
+      ['instalar', 'Colocá el repuesto en el puesto, sobre las guías amarillas'],
+      ['ajustar', 'Ajustá los bulones en cruz (1-3-2-4) entre 22 y 28 N·m'],
+      ['conectar', 'Enchufá el conector'],
+      ['verificar', 'Verificá la unidad con el inspector'],
+      ['volver', 'Volvé a entrar por la esclusa'],
+      ['retorno', 'Con el brazo, llevá la UCP-0417 al lugar de retorno de la plataforma'],
+      ['desbloquear', 'Desbloqueá el ala y comprobá que vuelve a generar'],
+    ];
+    const MENSAJES_ERROR = {
+      ala_sin_bloquear: 'Peligro: el ala tiene tensión. Primero bloqueala desde la estación robótica (bloqueo y etiquetado).',
+    };
+    gestor.registrar({
+      id: 'ala_solar', titulo: 'Cambio de la unidad del ala solar', modulo: 'cupula', concepto: 'Mantenimiento con ORU: bloqueo, robótica, torque y logística inversa',
+      requiere: ['eva'],                     // es una caminata de verdad: antes, la EVA de práctica
+      instrucciones: 'Falló la unidad de conmutación UCP-0417 del ala cenit y el ala no entrega energía. En la estación robótica de la Cúpula, bloqueá el ala y llevá el repuesto con el brazo. Después salí, cambiá la unidad (bulones en cruz con torque) y verificala. Al final, devolvé la vieja a la plataforma con el brazo y desbloqueá el ala.',
+      referencia: 1200, limite: 2700,
+      preparar: () => ala.preparar(),
+      limpiar: (a, tipo) => ala.limpiar(tipo),
+      pasos: () => PASOS_ALA.map(([id, texto]) => ({ id, texto })),
+      alEvento(a, tipo, d) {
+        // cada paso se da por hecho solo si los anteriores ya están: la secuencia es parte de la seguridad
+        const enOrden = (id) => {
+          const i = a.pasos.findIndex((p) => p.id === id);
+          if (i < 0 || a.pasos[i].hecho) return;
+          const falta = a.pasos.slice(0, i).find((p) => !p.hecho);
+          if (falta) { a.aviso(`Antes: ${falta.texto}`); return; }
+          a.completarPaso(id);
+        };
+        switch (tipo) {
+          case 'ala_estacionando': a.aviso('La junta lleva el ala a estacionar (de canto a la viga). Esperá la luz roja: trabada.'); break;
+          case 'ala_bloqueada': enOrden('bloquear'); break;
+          case 'captura': if (d.clave === 'repuesto') enOrden('capturar_repuesto'); break;
+          case 'en_entrega': enOrden('entregar'); break;
+          case 'eva': if (d.fase === 'afuera') enOrden('salir'); else if (a.pasos.find((p) => p.id === 'verificar').hecho) enOrden('volver'); else a.aviso('Todavía quedan tareas afuera'); break;
+          case 'bulon_flojo': if (d.flojos === 4) enOrden('aflojar'); break;
+          case 'desconectado': enOrden('desconectar'); break;
+          case 'apoyada':
+            if (d.clave === 'falla' && d.lugar === 'soporte') enOrden('retirar');
+            else if (d.clave === 'repuesto' && d.lugar === 'puesto') enOrden('instalar');
+            else if (d.clave === 'falla' && d.lugar === 'retorno') enOrden('retorno');
+            else if (d.lugar === 'puesto' && d.clave === 'falla') a.aviso('Esa es la unidad que falló: va al soporte temporal');
+            break;
+          case 'tomada_del_brazo': if (d.clave === 'repuesto') enOrden('tomar_repuesto'); break;
+          case 'bulon_ajustado': if (d.ajustados === 4) enOrden('ajustar'); else a.aviso(`Bulón ${d.bulon + 1} ajustado a ${d.torque.toFixed(1)} N·m`); break;
+          case 'conectado': enOrden('conectar'); break;
+          case 'verificada': enOrden('verificar'); a.aviso(`UCP-0582 responde: ${d.tension} V en el bus, sin corriente (el ala sigue bloqueada)`); break;
+          case 'ala_desbloqueada':
+            if (ala.afuera()) a.error('No se desbloquea el ala con un astronauta afuera');
+            else if (!d.instalada) a.error('El ala se desbloqueó sin una unidad que funcione: no genera');
+            else enOrden('desbloquear');
+            break;
+          // errores que enseñan
+          case 'riesgo': a.error(MENSAJES_ERROR[d.motivo] || 'Riesgo de seguridad'); break;
+          case 'zona_exclusion': a.error(`El brazo se frenó en la zona de exclusión (${d.que}). Retrocedé y usá la velocidad fina.`); break;
+          case 'bulon_orden': a.error(`Patrón en cruz: ahora va el bulón ${d.siguiente + 1}`); break;
+          case 'sobretorque': a.error(`Sobretorque en el bulón ${d.bulon + 1}: ${d.torque.toFixed(1)} N·m (máximo 28). Queda anotado para revisión.`); break;
+          case 'bulon_corto': a.aviso(`Faltó torque en el bulón ${d.bulon + 1}: ${d.torque.toFixed(1)} N·m (mínimo 22). Seguí apretando.`); break;
+          case 'trabada': a.aviso(d.motivo === 'bulones' ? 'Todavía está abulonada: aflojá los 4 bulones' : 'Todavía está enchufada: desenchufá el conector'); break;
+          case 'mal_orientada': a.aviso('Girala: el lado largo va a lo largo de la viga y la tapa con el agarre hacia arriba'); break;
+          case 'cordon': a.error(`La ${d.serie} quedó colgando de su cordón: en el vacío nada se frena, se suelta solo sobre las guías`); break;
+          case 'verificacion_fallida': a.error(d.motivo === 'bulones' ? 'La verificación falla: faltan bulones' : d.motivo === 'conector' ? 'La verificación falla: el conector está suelto' : 'La verificación falla: en el puesto no está el repuesto'); break;
+          case 'conector_antes': a.aviso('Primero ajustá los bulones; después enchufá'); break;
+          default: break;
+        }
+      },
+    });
+  }
   gestor.ruta = RUTA_SUGERIDA.filter((id) => gestor.obtener(id));
 }

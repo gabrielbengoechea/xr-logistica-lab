@@ -122,6 +122,23 @@ export const CONTENIDO = {
     siErrores: 'Usaste una herramienta que no correspondía en un punto exterior: revisá el cartel antes de llegar.',
     siLento: 'Planificá el recorrido antes de salir: primero el punto más lejano y después volvé tomando los demás.',
   },
+  ala_solar: {
+    objetivo: 'Cambiar una unidad reemplazable en órbita (ORU) con brazo robótico, torque y trazabilidad.',
+    pasos: [
+      'En la Cúpula, bloqueá el ala: se estaciona y se traba.',
+      'Con el brazo, capturá el repuesto y llevalo al punto de entrega.',
+      'Salí, aflojá los cuatro bulones y desenchufá la unidad vieja.',
+      'Dejá la vieja en el soporte y tomá el repuesto del brazo.',
+      'Colocalo sobre las guías y ajustá en cruz entre 22 y 28 N·m.',
+      'Enchufá, verificá con el inspector y volvé a entrar.',
+      'Con el brazo, devolvé la vieja a la plataforma y desbloqueá el ala.',
+    ],
+    porQue: 'Una ORU se diseña para cambiarse entera, rápido y sin herramientas especiales: el problema se diagnostica después, en Tierra. El bloqueo del ala corta la energía antes de tocar nada (bloqueo y etiquetado). El patrón en cruz con torque controlado aprieta parejo: un bulón de más deforma la placa y uno de menos afloja con la vibración térmica. Cada pieza lleva número de serie: la que sale vuelve a Tierra por logística inversa, para repararla o analizar la falla.',
+    enTierra: 'Es el mismo procedimiento que cambiar un módulo en una planta o una rueda en una flota: bloqueo y etiquetado de la energía, llave de torque y secuencia en cruz, repuesto identificado por serie y la pieza vieja devuelta al proveedor con su orden de retorno (logística inversa).',
+    ficcion: 'En una estación real, el brazo lo opera otra persona (desde adentro o desde Tierra) mientras los astronautas trabajan afuera; acá una sola persona hace todo. El brazo es mucho más chico que el Canadarm2 y la unidad es inventada, inspirada en las ORU reales. Los valores de torque, la tensión del bus y la potencia del ala son de juego: no son de un equipo real.',
+    siErrores: 'Revisá el orden: primero el bloqueo (sin energía no hay riesgo), después aflojar y desenchufar. Ajustá siguiendo la cruz que marca el cartel y soltá el gatillo apenas el torque entra en verde. Con el brazo, usá la velocidad fina cerca de la plataforma y mirá las dos cámaras antes de moverte.',
+    siLento: 'Prepará el brazo antes de salir: con el repuesto ya en el punto de entrega, la caminata es corta. Afuera llevá la llave en una mano y usá la otra para agarrarte.',
+  },
 };
 
 /** Actividades cuyo contenido cambia en cada intento (js/variacion.js). */

@@ -80,8 +80,21 @@ export class Flotante {
     this.bloqueado = false;      // true: no se puede tomar
     this.datos = null;           // lo que el juego necesite (código, destino, pantalla…)
     this.reposo = { posicion: malla.position.clone(), giro: malla.quaternion.clone() };
+    /**
+     * Masa (kg). 0 = liviano: sigue a la mano al instante. Con masa, la mano lo arrastra con un resorte: cuesta
+     * arrancarlo y frenarlo, y al soltarlo sigue con su propio impulso (en órbita no pesa, pero la masa está).
+     */
+    this.masa = 0;
+    /** En el vacío (afuera): sin aire que lo frene ni ventilación que lo mueva. */
+    this.vacio = false;
+    this._vm = new THREE.Vector3();
   }
 }
+
+const _meta = new THREE.Vector3();
+const _qMeta = new THREE.Quaternion();
+/** Frecuencia del resorte mano-objeto (rad/s) según la masa: 14 para algo liviano, ~5 para una unidad de 46 kg. */
+export const frecuenciaAgarre = (masa) => 14 / Math.sqrt(1 + masa / 8);
 
 export class SistemaFlotantes {
   /**
@@ -158,7 +171,7 @@ export class SistemaFlotantes {
         m.objetoCercano = null;
         if (!m.cerrada) {
           const f = m.sostiene;
-          f.velocidad.copy(e.alSoltar).clampLength(0, this.p.velocidadMaxima);
+          f.velocidad.copy(f.masa ? f._vm : e.alSoltar).clampLength(0, this.p.velocidadMaxima);
           f.mano = null;
           f.libre = true;
           m.sostiene = null;
@@ -175,6 +188,7 @@ export class SistemaFlotantes {
           f.mano = m;
           f.fijo = false;
           f._ultimaLibre = null;                       // el barrido contra las paredes arranca donde se tomó
+          f._vm.copy(f.velocidad);                    // con masa, arranca con la velocidad que traía
           m.sostiene = f;
           m.nuevoAgarre = true;
           if (m.objeto) {
@@ -225,11 +239,24 @@ export class SistemaFlotantes {
             f._qLocal.slerp(f._qMeta, k);
           }
           m.objeto.updateWorldMatrix(true, false);
-          f.posicion.copy(f._local).applyMatrix4(m.objeto.matrixWorld);
+          _meta.copy(f._local).applyMatrix4(m.objeto.matrixWorld);
           m.objeto.getWorldQuaternion(_q);
-          f.malla.quaternion.copy(_q).multiply(f._qLocal);
+          _qMeta.copy(_q).multiply(f._qLocal);
         } else {
-          f.posicion.copy(m.posicion).add(f._local);
+          _meta.copy(m.posicion).add(f._local);
+          _qMeta.copy(f.malla.quaternion);
+        }
+        if (f.masa > 0 && dt > 0) {
+          // resorte crítico entre la mano y el objeto: la inercia se siente sin rebotes
+          const w = frecuenciaAgarre(f.masa);
+          _v.subVectors(_meta, f.posicion).multiplyScalar(w * w).addScaledVector(f._vm, -2 * w);
+          f._vm.addScaledVector(_v, dt);
+          f.posicion.addScaledVector(f._vm, dt);
+          f.malla.quaternion.slerp(_qMeta, 1 - Math.exp(-w * dt));
+          f.velocidad.copy(f._vm);
+        } else {
+          f.posicion.copy(_meta);
+          f.malla.quaternion.copy(_qMeta);
         }
         if (f.datos && f.datos.herramienta) this._fueraDeLaEstructura(f);
         f.malla.visible = true;
@@ -237,14 +264,15 @@ export class SistemaFlotantes {
         continue;
       }
       const lejos = f.posicion.distanceToSquared(cabeza) > p.distanciaActiva * p.distanciaActiva;
-      f.malla.visible = !lejos && !f.oculto;
+      f.malla.visible = (!lejos || !!f.siempreVisible) && !f.oculto;   // siempreVisible: lo ven las cámaras de lejos
       if (lejos || f.fijo || f.oculto) continue;
       this.activos++;
 
       // --- fuerzas suaves: brisa, pasillo y correa
-      f.velocidad.x += Math.sin(t * 0.21 + f._fase.x) * p.brisa * dt;
-      f.velocidad.y += Math.sin(t * 0.17 + f._fase.y) * p.brisa * dt;
-      f.velocidad.z += Math.sin(t * 0.13 + f._fase.z) * p.brisa * dt;
+      const brisa = f.vacio ? 0 : p.brisa;
+      f.velocidad.x += Math.sin(t * 0.21 + f._fase.x) * brisa * dt;
+      f.velocidad.y += Math.sin(t * 0.17 + f._fase.y) * brisa * dt;
+      f.velocidad.z += Math.sin(t * 0.13 + f._fase.z) * brisa * dt;
       for (const eje of this.pasillos) {
         cercanoEnSegmento(f.posicion, eje.a, eje.b, _p);
         _n.subVectors(f.posicion, _p);
@@ -272,7 +300,7 @@ export class SistemaFlotantes {
         f.libre = false;                                 // se frenó: esta es su nueva zona
         f.casa.copy(f.posicion);
       }
-      f.velocidad.multiplyScalar(Math.exp(-p.arrastre * dt));
+      if (!f.vacio) f.velocidad.multiplyScalar(Math.exp(-p.arrastre * dt));
       f.velocidad.clampLength(0, p.velocidadMaxima);
 
       // --- movimiento en subpasos (un objeto lanzado no atraviesa una pared)
@@ -374,7 +402,9 @@ export class SistemaFlotantes {
     f.posicion.addScaledVector(_n, minimo - d);
     const vRel = f.velocidad.dot(_n) - velocidad.dot(_n);
     if (vRel < 0) {
-      f.velocidad.addScaledVector(_n, -(1 + this.p.restitucion) * vRel);
+      // un objeto con masa toma menos velocidad del empujón (el astronauta también la tiene, ~110 kg con traje)
+      const parte = f.masa ? 110 / (110 + f.masa) : 1;
+      f.velocidad.addScaledVector(_n, -(1 + this.p.restitucion) * vRel * parte);
       if (-vRel > 0.15) f.libre = true;                  // un empujón fuerte lo saca de su zona
     }
     return true;
