@@ -994,6 +994,15 @@ async () => {
   const cieloRivera = A.orbital.grupo.visible;
   A.ir('cupula'); pasos(3);
   ok('portales: la Tierra y el cielo se dibujan solo si se ven (en la Cúpula sí, en Rivera no)', !cieloRivera && A.orbital.grupo.visible);
+  // realismo del interior (js/interior.js): un lote sólido y uno de polvo por módulo, que se apagan con su módulo
+  const RZ = A.realismo(), letrasRZ = new Set(RZ.mallas.map((m) => m.name.split('_')[1]));
+  A.ir('rivera'); pasos(3);
+  const tacRZ = RZ.mallas.find((m) => m.name === 'Lote_T_Realismo'), rivRZ = RZ.mallas.find((m) => m.name === 'Lote_R_Realismo');
+  ok('realismo: cada módulo tiene su detalle (velcro, cables, bolsas, objetos atados)', ['T', 'N', 'R', 'C'].every((l) => letrasRZ.has(l)) && Object.values(RZ.contador).every((c) => c.objetos > 5 && c.etiquetas > 3), Object.fromEntries(Object.entries(RZ.contador).map(([k, c]) => [k, c.objetos])));
+  ok('realismo: el detalle se prende y apaga con su módulo (en Rivera no se dibuja el de Tacuarembó)', rivRZ.visible && !tacRZ.visible);
+  const t0RZ = RZ.mallas.find((m) => m.isPoints).material.uniforms.uTiempo.value; pasos(10);
+  ok('realismo: lo que flota se anima en el shader (el tiempo avanza)', RZ.mallas.find((m) => m.isPoints).material.uniforms.uTiempo.value > t0RZ);
+  A.ir('cupula'); pasos(3);
   A.renderer.xr.isPresenting = true; A.renderer.setSize(640, 360, false); A.camera.aspect = 640 / 360; A.camera.updateProjectionMatrix();
 
   // =========================================================================================== FASE 10

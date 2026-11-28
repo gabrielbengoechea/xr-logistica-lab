@@ -81,6 +81,12 @@ if (uInterior > 0.5) {
   float artigasFondo = smoothstep(1.24, 1.42, artigasR) * (1.0 - smoothstep(1.55, 1.7, artigasR));
   float artigasAltura = mix(0.82, 1.04, smoothstep(-1.15, 0.95, vArtigasMundo.y));
   diffuseColor.rgb *= (1.0 - 0.50 * artigasFondo) * artigasAltura;
+  // uso: manchas suaves y desparejas (manos, roce de bolsas), de 3 a 4 % como mucho; más cerca de las barandas
+  // de las esquinas, donde se agarra todo el mundo. Sin texturas: senos cruzados a frecuencias irregulares.
+  vec3 wq = vArtigasMundo;
+  float artigasMancha = sin(dot(wq, vec3(3.1, 2.3, 1.7)) + 1.3) * sin(dot(wq, vec3(-1.9, 4.1, 2.9))) * sin(dot(wq, vec3(5.3, -2.7, 3.7)) + 0.4);
+  float artigasEsquina = smoothstep(1.25, 1.45, abs(wq.x) + abs(wq.y));
+  diffuseColor.rgb *= 1.0 - (0.022 + 0.02 * artigasEsquina) * smoothstep(-0.2, 0.9, artigasMancha);
 }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += diffuseColor.rgb * uSolColor * max(dot(artigasN, uSol), 0.0);`);

@@ -20,6 +20,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { armarEstacion } from './js/estacion.js';
+import { crearRealismoInterior } from './js/interior.js';
 import { Locomocion0G } from './js/locomocion.js';
 import { Manos, POSES } from './js/manos.js';
 import { crearBiblioteca, crearEntorno } from './js/materiales.js';
@@ -189,6 +190,8 @@ let lotes = null;
 let texTierraCargadas = null;
 /** @type {VisibilidadModulos | null} */
 let portales = null;
+/** Velcro, cables, bolsas y objetos atados del interior (js/interior.js). */
+let realismo = null;
 let inspecciones = null;
 let exterior = null;
 /** @type {EVAController | null} */
@@ -964,6 +967,35 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
     for (const b of document.querySelectorAll('#modulos button')) b.setAttribute('aria-pressed', String(b.dataset.id === id));
   };
 
+  // Realismo del interior (velcro, cables, bolsas, objetos atados, polvo): se arma al final, cuando ya está todo
+  // lo fijo de cada módulo (terminales, pantallas, paneles), para no ponerle nada encima.
+  {
+    const material = materialPara(new THREE.MeshStandardMaterial({ name: 'M_Artigas_Paleta_Realismo', roughness: 0.8, metalness: 0.05 }), 'general');
+    const extras = [];
+    const pf = estacion.puertaFiltro;
+    if (pf) {
+      // la puerta del filtro se abre hasta 105° hacia el pasillo: cuenta todo su recorrido
+      const eje = new THREE.Vector3(0, 1, 0);
+      for (let g = 0; g <= 105; g += 15) {
+        const q = new THREE.Quaternion().setFromAxisAngle(eje, -THREE.MathUtils.degToRad(g)).multiply(pf.quaternion);
+        extras.push({ geometria: pf.geometry, matriz: new THREE.Matrix4().compose(pf.position, q, pf.scale) });
+      }
+    }
+    realismo = crearRealismoInterior({
+      ocupantes: [...portales.porModulo.values()].flat(),
+      escotillas: estacion.escotillas,
+      casco: estacion.colisiones,
+      extras,
+      evitar: flotantes.objetos.map((f) => ({ centro: f.reposo.posicion, radio: f.radio || 0.15 })),
+      material,
+    });
+    for (const m of realismo.mallas) {
+      estacion.grupo.add(m);
+      portales.porModulo.get(/^Lote_([A-Z])_/.exec(m.name)[1]).push(m);
+    }
+    sistemasActivos.push(realismo.colisiones);
+  }
+
   ir(INICIO);
   document.getElementById('cargando').remove();
   // para las pruebas automáticas y para depurar desde la consola
@@ -972,7 +1004,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   const depuracion = {
     guanteListo, manosPoses: POSES,
     THREE, renderer, scene, camera, rig, loco, estacion, etiquetas, manos, orbital, texturasTierra: () => texTierraCargadas, flotantes, ir, manosDePrueba,
-    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
+    inventario, amarres, medidorFps, lotes: () => lotes, portales: () => portales, realismo: () => realismo, telemetria, balance: () => balance, panelBalance: () => panelBalance, descarga: () => descarga, panelesDescarga: () => panelesDescarga, cambioFiltro: () => cambioFiltro, pantallaSoporte: () => pantallaSoporte, escaneres, tablets, terminales, paneles, gestor, navegacion, mapa, exterior, eva, inspecciones, transicion, confort, sonido, ajustes, guardarAjustes, inclinacionDelCuerpo,
     acciones: { guiar, trasladar, iniciarActividad, avisar, reunirHerramientas, mostrarBienvenida, empezarPractica, mostrarPanelSesion, nuevoEstudiante }, induccion, panelBienvenida, panelPractica, aviso, panelInforme, teclas,
     sesion, panelSesion, reinicio, progresoLocal, ambiente, extra: depuracionExtra,
     avanzar: (dt = 1 / 72, dibujar = false) => cuadro(0, null, dt, !dibujar),
@@ -1411,6 +1443,7 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
     portales.actualizar(cabeza, eva.afuera);
     lotes.actualizar();                                // al final: ya se movió todo lo que se mueve
     orbital.actualizar(dt);
+    if (realismo) realismo.actualizar(dt);
     if (depuracionExtra.alCuadroOrbita) depuracionExtra.alCuadroOrbita(dt);
     telemetria.enVisor = enVisor;
     telemetria.actualizar(dt);
