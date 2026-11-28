@@ -42,8 +42,38 @@ export const CASCOS = [
   { id: 'carguero', z0: -11.62, z1: -8.72, radio: 2.04 },
 ];
 /** Escotilla de la esclusa: a estribor del Nodo. */
-export const ESCLUSA = { exterior: new THREE.Vector3(1.78, 0, 2.11), salida: new THREE.Vector3(2.55, 0, 2.11), interior: new THREE.Vector3(0.85, 0, 2.11), ancla: new THREE.Vector3(1.86, -0.55, 2.11) };
+export const ESCLUSA = { exterior: new THREE.Vector3(1.78, 0, 2.11), salida: new THREE.Vector3(2.55, 0, 2.11), interior: new THREE.Vector3(0.85, 0, 2.11), ancla: new THREE.Vector3(1.85, -0.49, 2.11) };
 const VIGA_Y = 2.32;
+
+/**
+ * Equipos apoyados sobre la viga dorsal (x y z del centro, medio ancho en X y medio largo en Z): los conductos de
+ * la bandeja se cortan ahí en lugar de atravesarlos.
+ */
+const OBSTACULOS_VIGA = [
+  { x: 0, ancho: 0.11, z: -6.8, largo: 0.13 },        // mástil de las alas solares
+  { x: 0, ancho: 0.04, z: -3.2, largo: 0.05 },        // antena fija
+  { x: 0, ancho: 0.12, z: -1.2, largo: 0.13 },        // antena helicoidal
+  { x: -0.08, ancho: 0.07, z: -0.4, largo: 0.08 },    // rastreador de estrellas
+  { x: 0, ancho: 0.17, z: 2.11, largo: 0.18 },        // pedestal de la antena principal
+  { x: 0, ancho: 0.03, z: 6.35, largo: 0.04 },        // soporte de la cámara del fondo
+];
+/** Tramos [z0, z1] de un tendido que quedan libres entre obstáculos. */
+export function tramosLibres(z0, z1, obstaculos) {
+  const cortes = obstaculos.map((o) => [o.z - o.largo, o.z + o.largo]).sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let z = z0;
+  for (const [a, b] of cortes) {
+    if (b <= z || a >= z1) continue;
+    if (a > z + 0.01) out.push([z, a]);
+    z = Math.max(z, b);
+  }
+  if (z1 > z + 0.01) out.push([z, z1]);
+  return out;
+}
+/** Antena secundaria: en la punta de un brazo que sale de la tapa del fondo de Tacuarembó (z = 6,86). */
+const BASE_ANTENA_FONDO = new THREE.Vector3(0.9, 1.2, 7.55);
+/** Borde del casco abierto del Nodo y base del faldón que lo une con la Cúpula (ver faldonCupula). */
+const FALDON = { x: 1.398, yBorde: -1.066, yBase: -1.745, plano: 1.25 };
 export const PUNTOS_EXTERIORES = {
   junta_solar: new THREE.Vector3(0.0, 2.78, -6.52),
   antena: new THREE.Vector3(0.0, 2.72, 1.72),
@@ -509,7 +539,8 @@ function pasamanos() {
   const lista = [];
   const R = 1.76 + 0.09;
   // alrededor de la esclusa
-  lista.push([P(1.86, -0.55, 1.55), P(1.86, 0.55, 1.55)], [P(1.86, -0.55, 2.67), P(1.86, 0.55, 2.67)], [P(1.86, 0.62, 1.75), P(1.86, 0.62, 2.47)]);
+  // (por fuera del aro amarillo de la puerta, que llega a 0,69 m del centro: antes lo cruzaban)
+  lista.push([P(1.86, -0.55, 1.36), P(1.86, 0.55, 1.36)], [P(1.86, -0.55, 2.86), P(1.86, 0.55, 2.86)], [P(1.80, 0.80, 1.75), P(1.80, 0.80, 2.47)]);
   // del costado del Nodo a la viga dorsal (arco a estribor, en z = 2,95)
   for (const grados of [28, 50, 72]) {
     const a0 = THREE.MathUtils.degToRad(grados - 8);
@@ -523,7 +554,7 @@ function pasamanos() {
   }
   // bajada al radiador de estribor (casco de Tacuarembó, z = 5,2)
   const RT = 2.10 + 0.09;
-  for (const grados of [70, 46, 22]) {
+  for (const grados of [74, 52, 30]) {                 // el último termina en 22°, por encima del conector (15°)
     const a0 = THREE.MathUtils.degToRad(grados - 8);
     const a1 = THREE.MathUtils.degToRad(grados + 8);
     lista.push([P(Math.cos(a0) * RT, Math.sin(a0) * RT, 5.2), P(Math.cos(a1) * RT, Math.sin(a1) * RT, 5.2)]);
@@ -569,16 +600,30 @@ function senalPlana(a, rect, marco, ancho, alto) {
   a.sumar(new THREE.PlaneGeometry(ancho, alto), 0xffffff, TIPO.senal, marco, (x, y, z, u, v) => enRect(rect, u, v));
 }
 
-/** Aro abulonado entre dos tramos de casco. */
-function aro(a, r, z, sinAbajo) {
+/**
+ * Aro abulonado entre dos tramos de casco. `hueco` = [f0, f1] deja sin aro ese arco (la escotilla de la esclusa:
+ * antes el aro del Nodo cruzaba la puerta).
+ */
+function aro(a, r, z, sinAbajo, hueco = null) {
   const f0 = sinAbajo ? NODO_DESDE : 0, largo = sinAbajo ? NODO_LARGO : Math.PI * 2;
-  a.sumar(superficie(r + 0.035, z - 0.035, z + 0.035, f0, f0 + largo, 40, (f, zz) => [f * r, zz]), COLOR.acero, TIPO.metal);
-  const n = Math.round(largo * r / 0.32);
-  for (let k = 0; k < n; k++) {
-    const f = f0 + largo * (k + 0.5) / n;
-    a.cajaEn(enCasco(f, r + 0.045, z), 0.028, 0.022, 0.028, COLOR.gris, [0, 0, 0], TIPO.metal);
+  const arcos = hueco ? [[f0, hueco[0]], [hueco[1], f0 + largo]] : [[f0, f0 + largo]];
+  for (const [fa, fb] of arcos) {
+    a.sumar(superficie(r + 0.035, z - 0.035, z + 0.035, fa, fb, Math.max(4, Math.round(40 * (fb - fa) / largo)), (f, zz) => [f * r, zz]), COLOR.acero, TIPO.metal);
+    const n = Math.round((fb - fa) * r / 0.32);
+    for (let k = 0; k < n; k++) {
+      const f = fa + (fb - fa) * (k + 0.5) / n;
+      a.cajaEn(enCasco(f, r + 0.045, z), 0.028, 0.022, 0.028, COLOR.gris, [0, 0, 0], TIPO.metal);
+    }
   }
 }
+
+/** Arco del Nodo sin aro, frente a la escotilla de la esclusa (radio del aro amarillo 0,69 m sobre 1,76 m). */
+const HUECO_ESCLUSA = [-0.45, 0.45];
+/**
+ * Dónde va el aro del borde de un módulo: si el vecino es más ancho, la tapa anular está en ese mismo plano y el
+ * aro (más chico) la atravesaba por la mitad; se corre 4 cm hacia adentro del propio módulo.
+ */
+const zAroBorde = (z, vecino, radio, haciaAdentro) => (vecino && vecino.radio > radio + 0.01 ? z + haciaAdentro * 0.04 : z);
 
 /** Panel de protección contra micrometeoritos, separado del casco, con su marco y cuatro bulones. */
 function panelEscudo(a, r, z0, z1, f0, f1) {
@@ -604,13 +649,20 @@ function placaMantenimiento(a, r, z, f, lado = 0.34) {
   a.cajaEn(m, 0.12, 0.018, 0.02, COLOR.oscuro, [0, 0.036, 0]);
 }
 
-/** Conducto que corre por el casco a lo largo de Z, con abrazaderas y cajas de conexión en los extremos. */
-function conducto(a, r, z0, z1, f, radio, color) {
-  const R = r + 0.04;
+/**
+ * Conducto que corre por el casco a lo largo de Z, con abrazaderas y cajas de conexión en los extremos. Va a
+ * 8,5 cm del casco: por encima de los aros y sus bulones (5,6 cm), que antes atravesaba; las abrazaderas
+ * esquivan los aros.
+ */
+function conducto(a, r, z0, z1, f, radio, color, aros = []) {
+  const R = r + 0.085;
   const p = (z) => new THREE.Vector3(Math.cos(f) * R, Math.sin(f) * R, z);
   a.tubo(p(z0), p(z1), radio, color, 6, TIPO.metal);
-  for (let z = z0 + 0.3; z < z1 - 0.2; z += 0.62) a.cajaEn(enCasco(f, r, z), radio * 3.2, 0.065, 0.03, COLOR.oscuro, [0, 0.034, 0]);
-  for (const z of [z0, z1]) a.cajaEn(enCasco(f, r, z), 0.11, 0.08, 0.09, COLOR.gris, [0, 0.04, 0], TIPO.metal);
+  for (let z = z0 + 0.3; z < z1 - 0.2; z += 0.62) {
+    const zz = aros.some((za) => Math.abs(za - z) < 0.06) ? z + 0.12 : z;
+    a.cajaEn(enCasco(f, r, zz), radio * 3.2, 0.1, 0.03, COLOR.oscuro, [0, 0.05, 0]);
+  }
+  for (const z of [z0, z1]) a.cajaEn(enCasco(f, r, z), 0.11, 0.12, 0.09, COLOR.gris, [0, 0.06, 0], TIPO.metal);
 }
 
 /** Accesorio de captura para el brazo robótico: placa base, perno con bola, levas y blanco de alineación. */
@@ -643,7 +695,49 @@ function camara(a, montaje, objetivo) {
   a.sumar(new THREE.CircleGeometry(0.038, 12).rotateY(Math.PI), COLOR.vidrio, TIPO.vidrio, m.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, -0.161)));
   a.cajaEn(m, 0.02, 0.02, 0.02, COLOR.rojo, [0.05, -0.05, -0.121], TIPO.luz);
   a.cajaEn(m, 0.1, 0.06, 0.1, COLOR.gris, [0, -0.095, 0.03], TIPO.metal);                    // unidad de giro
-  a.cajaEn(m, 0.05, 0.12, 0.05, COLOR.gris, [0, -0.18, 0.03], TIPO.metal);
+  a.cajaEn(m, 0.05, 0.2, 0.05, COLOR.gris, [0, -0.22, 0.03], TIPO.metal);                   // poste hasta el casco
+}
+
+/**
+ * Faldón de la Cúpula: el casco del Nodo está abierto abajo (de 217° a 323°) y la Cúpula empieza 68 cm más abajo
+ * (su cuello es interior). Dos paredes laterales, dos tapas en los extremos y una placa con el hueco octogonal de
+ * la Cúpula (caras a 1,25 m del centro: pisa 1 cm su borde de 1,262 m) cierran ese espacio.
+ */
+function faldonCupula(a) {
+  const { x: X, yBorde, yBase, plano } = FALDON;
+  const nodo = CASCOS[1];
+  const z0 = nodo.z0, z1 = nodo.z1, zc = (z0 + z1) / 2, largo = z1 - z0, alto = yBorde - yBase;
+  const sup = (f) => (x, y, z) => f(x, y, z);
+  // paredes laterales, mirando hacia afuera
+  for (const s of [-1, 1]) {
+    const g = new THREE.PlaneGeometry(largo, alto).rotateY(s * Math.PI / 2);
+    a.sumar(g, COLOR.beta, TIPO.manta, new THREE.Matrix4().makeTranslation(s * X, (yBorde + yBase) / 2, zc), sup((x, y, z) => [z, y]));
+  }
+  // tapas de los extremos (1,2 cm hacia adentro: no compiten con la tapa anular del módulo vecino)
+  for (const [z, giro] of [[z0 + 0.012, Math.PI], [z1 - 0.012, 0]]) {
+    const g = new THREE.PlaneGeometry(2 * X, alto).rotateY(giro);
+    a.sumar(g, COLOR.manta, TIPO.manta, new THREE.Matrix4().makeTranslation(0, (yBorde + yBase) / 2, z), sup((x, y) => [x, y]));
+  }
+  // placa de abajo con el hueco octogonal de la Cúpula
+  const placa = new THREE.Shape();
+  placa.moveTo(-X, z0); placa.lineTo(X, z0); placa.lineTo(X, z1); placa.lineTo(-X, z1); placa.closePath();
+  const hueco = new THREE.Path();
+  const rv = plano / Math.cos(Math.PI / 8);
+  for (let k = 0; k < 8; k++) {
+    const f = Math.PI / 8 + k * Math.PI / 4;
+    if (k === 0) hueco.moveTo(Math.cos(f) * rv, zc + Math.sin(f) * rv); else hueco.lineTo(Math.cos(f) * rv, zc + Math.sin(f) * rv);
+  }
+  hueco.closePath();
+  placa.holes.push(hueco);
+  a.sumar(new THREE.ShapeGeometry(placa).rotateX(Math.PI / 2), COLOR.aluminio, TIPO.metal, new THREE.Matrix4().makeTranslation(0, yBase, 0), sup((x, y, z) => [x, z]));
+  // marcos: aristas de abajo y aro alrededor de la Cúpula
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  for (const s of [-1, 1]) a.tubo(V(s * X, yBase, z0), V(s * X, yBase, z1), 0.02, COLOR.acero, 6, TIPO.metal);
+  for (const z of [z0 + 0.012, z1 - 0.012]) a.tubo(V(-X, yBase, z), V(X, yBase, z), 0.02, COLOR.acero, 6, TIPO.metal);
+  for (let k = 0; k < 8; k++) {
+    const f0 = Math.PI / 8 + k * Math.PI / 4, f1 = f0 + Math.PI / 4;
+    a.tubo(V(Math.cos(f0) * rv, yBase - 0.012, zc + Math.sin(f0) * rv), V(Math.cos(f1) * rv, yBase - 0.012, zc + Math.sin(f1) * rv), 0.016, COLOR.acero, 5, TIPO.metal);
+  }
 }
 
 function alaSolar() {
@@ -850,8 +944,11 @@ export function crearExterior(sol, colorSol) {
   const rad = THREE.MathUtils.degToRad;
 
   // ---- cascos: paneles de manta térmica, aros abulonados entre tramos y tapas cónicas entre radios distintos
+  const zAros = [];                                                 // dónde quedó cada aro (los conductos los esquivan)
   CASCOS.forEach((c, i) => {
     const tramos = tramosDe(c);
+    const ant = CASCOS[i - 1], sig = CASCOS[i + 1];                 // vecinos hacia +Z y hacia -Z
+    const huecoEn = (z) => (c.id === 'nodo' && Math.abs(z - ESCLUSA.exterior.z) < 0.75 ? HUECO_ESCLUSA : null);
     const f0 = c.sinAbajo ? NODO_DESDE : 0, largo = c.sinAbajo ? NODO_LARGO : Math.PI * 2;
     // la circunferencia se reparte en paneles enteros de ~0,55 m: la costura no se corta donde cierra el cilindro
     const panel = (Math.PI * 2 * c.radio) / Math.round((Math.PI * 2 * c.radio) / 0.55);
@@ -859,11 +956,14 @@ export function crearExterior(sol, colorSol) {
       const za = c.z0 + (c.z1 - c.z0) * t / tramos;
       const zb = c.z0 + (c.z1 - c.z0) * (t + 1) / tramos;
       a.sumar(superficie(c.radio, za + 0.02, zb - 0.02, f0, f0 + largo, 32, (f, z) => [f * c.radio * 0.55 / panel, z]), (t + i) % 2 ? COLOR.beta : COLOR.manta, TIPO.manta);
-      aro(a, c.radio, zb, c.sinAbajo);
+      const zAro = t === tramos - 1 ? zAroBorde(zb, ant, c.radio, -1) : zb;
+      aro(a, c.radio, zAro, c.sinAbajo, huecoEn(zAro));
+      zAros.push(zAro);
     }
-    aro(a, c.radio, c.z0, c.sinAbajo);
+    const zAro0 = zAroBorde(c.z0, sig, c.radio, 1);
+    aro(a, c.radio, zAro0, c.sinAbajo, huecoEn(zAro0));
+    zAros.push(zAro0);
     colisiones.agregarMalla(casco(c.z0, c.z1, c.radio, c.radio, 14, c.sinAbajo), I);
-    const sig = CASCOS[i + 1];
     if (sig && Math.abs(sig.radio - c.radio) > 0.01) {
       // el siguiente módulo está hacia -Z: tapa anular entre los dos radios
       const tapa = new THREE.RingGeometry(Math.min(c.radio, sig.radio), Math.max(c.radio, sig.radio), 32);
@@ -897,17 +997,26 @@ export function crearExterior(sol, colorSol) {
   a.caja(0.04, 0.06, 0.06, COLOR.verde, [E.x + 0.04, 0.72, E.z], [0, 0, 0], TIPO.luz);
   a.caja(0.04, 0.06, 0.06, COLOR.ambar, [E.x + 0.04, 0.72, E.z + 0.12], [0, 0, 0], TIPO.normal);   // apagada: la esclusa no está despresurizando
   senalCurva(a, R.esclusa, 1.775, E.z, 0.56, 0.86, 0.27);
-  senalPlana(a, R.anclaje_1, marcoPlano(V(ESCLUSA.ancla.x + 0.065, ESCLUSA.ancla.y - 0.14, ESCLUSA.ancla.z), V(1, 0, 0), V(0, 1, 0)), 0.12, 0.12);
+  // la señal A1, apoyada en la puerta sobre el anclaje (antes flotaba 13 cm delante de ella)
+  senalPlana(a, R.anclaje_1, marcoPlano(V(E.x + 0.02, ESCLUSA.ancla.y + 0.19, E.z), V(1, 0, 0), V(0, 1, 0)), 0.12, 0.12);
 
   // ---- viga dorsal con montantes, bandeja de conductos y abrazaderas
-  a.caja(0.30, 0.26, 14.6, COLOR.gris, [0, VIGA_Y - 0.1, -0.75], [0, 0, 0], TIPO.metal);
-  for (const x of [-0.155, 0.155]) a.caja(0.012, 0.2, 14.6, COLOR.acero, [x, VIGA_Y - 0.1, -0.75], [0, 0, 0], TIPO.metal);
-  for (let z = -7.9; z <= 6.4; z += 0.65) for (const x of [-0.16, 0.16]) a.caja(0.016, 0.24, 0.05, COLOR.oscuro, [x, VIGA_Y - 0.1, z]);   // costillas
-  caja(-0.15, VIGA_Y - 0.23, -8.05, 0.15, VIGA_Y + 0.03, 6.55);
+  // la base queda en 2,165 m: por encima de los aros (2,135 m) y de sus bulones (2,156 m) en los módulos de 2,10 m
+  a.caja(0.30, 0.18, 14.6, COLOR.gris, [0, VIGA_Y - 0.065, -0.75], [0, 0, 0], TIPO.metal);
+  for (const x of [-0.155, 0.155]) a.caja(0.012, 0.16, 14.6, COLOR.acero, [x, VIGA_Y - 0.07, -0.75], [0, 0, 0], TIPO.metal);
+  for (let z = -7.9; z <= 6.4; z += 0.65) for (const x of [-0.16, 0.16]) a.caja(0.016, 0.17, 0.05, COLOR.oscuro, [x, VIGA_Y - 0.065, z]);   // costillas
+  caja(-0.15, VIGA_Y - 0.155, -8.05, 0.15, VIGA_Y + 0.03, 6.55);
   for (let z = -7.8; z <= 6.4; z += 1.3) a.caja(0.36, 0.05, 0.05, COLOR.oscuro, [0, VIGA_Y + 0.045, z]);
-  for (const z of [-8.0, -6.0, 3.0]) a.tubo(V(0, 1.6, z), V(0, VIGA_Y - 0.2, z), 0.06, COLOR.gris, 6, TIPO.metal);
-  for (const x of [-0.1, 0.0, 0.1]) a.tubo(V(x, VIGA_Y + 0.055, -7.9), V(x, VIGA_Y + 0.055, 6.4), 0.018, x === 0 ? COLOR.dorado : COLOR.oscuro, 5, TIPO.metal);
-  for (let z = -7.5; z <= 6.3; z += 0.65) a.caja(0.27, 0.02, 0.03, COLOR.acero, [0, VIGA_Y + 0.076, z], [0, 0, 0], TIPO.metal);
+  for (const z of [-8.0, -6.0, 3.0]) a.tubo(V(0, 1.6, z), V(0, VIGA_Y - 0.15, z), 0.06, COLOR.gris, 6, TIPO.metal);
+  // conductos de la bandeja: se cortan donde hay un equipo apoyado (antes lo atravesaban: mástil solar, antenas,
+  // rastreador de estrellas, cámara)
+  for (const x of [-0.1, 0.0, 0.1]) {
+    for (const [z0, z1] of tramosLibres(-7.9, 6.4, OBSTACULOS_VIGA.filter((o) => Math.abs(o.x - x) < o.ancho + 0.018))) {
+      a.tubo(V(x, VIGA_Y + 0.055, z0), V(x, VIGA_Y + 0.055, z1), 0.018, x === 0 ? COLOR.dorado : COLOR.oscuro, 5, TIPO.metal);
+    }
+  }
+  for (let z = -7.5; z <= 6.3; z += 0.65) if (Math.abs(z - 2.11) > 0.2) a.caja(0.27, 0.02, 0.03, COLOR.acero, [0, VIGA_Y + 0.076, z], [0, 0, 0], TIPO.metal);
+  a.disco(0.17, 0.07, COLOR.oscuro, V(0, VIGA_Y + 0.065, 2.11), V(0, 1, 0), 16, TIPO.metal);          // pedestal de la antena principal
   // GPS y rastreador de estrellas sobre la viga
   for (const z of [4.1, -4.6]) a.disco(0.07, 0.025, COLOR.blanco, V(0.0, VIGA_Y + 0.1, z), V(0, 1, 0), 12, TIPO.metal);
   a.caja(0.14, 0.12, 0.14, COLOR.oscuro, [-0.08, VIGA_Y + 0.09, -0.4], [0, 0, 0], TIPO.metal);
@@ -939,11 +1048,33 @@ export function crearExterior(sol, colorSol) {
       if (h < 3) for (const z of [-0.75, 0.75]) a.sumar(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 8).rotateX(Math.PI / 2), COLOR.acero, TIPO.metal, m.clone().multiply(new THREE.Matrix4().makeTranslation(0.43, 0, z)));
     }
     caja(Math.min(s * 2.45, s * 5.9), 0.42, 4.1, Math.max(s * 2.45, s * 5.9), 0.68, 6.3);
-    a.tubo(V(s * 2.45, 0.55, 4.2), V(s * 5.8, 0.55, 4.2), 0.02, COLOR.gris, 5, TIPO.metal);
-    a.tubo(V(s * 2.45, 0.55, 6.2), V(s * 5.8, 0.55, 6.2), 0.02, COLOR.gris, 5, TIPO.metal);
-    a.tubo(V(s * 2.45, 0.6, 4.3), V(s * 2.45, 0.6, 6.1), 0.016, COLOR.dorado, 5, TIPO.metal);              // colector
+    // líneas de fluido por fuera de los marcos (antes cruzaban las hojas en diagonal) y colector entre ellas
+    a.tubo(V(s * 2.45, 0.55, 4.03), V(s * 5.8, 0.55, 4.03), 0.02, COLOR.gris, 5, TIPO.metal);
+    a.tubo(V(s * 2.45, 0.55, 6.37), V(s * 5.8, 0.55, 6.37), 0.02, COLOR.gris, 5, TIPO.metal);
+    a.tubo(V(s * 2.45, 0.6, 4.03), V(s * 2.45, 0.6, 6.37), 0.016, COLOR.dorado, 5, TIPO.metal);            // colector
   }
   senalCurva(a, R.caliente, 2.112, mitadTramo('tacuarembo', 1), rad(-6), 1.0, 0.25);
+
+  // ---- brazo de la antena secundaria (su plato gira en la punta, lejos de la tapa)
+  const B = BASE_ANTENA_FONDO;
+  a.disco(0.07, 0.04, COLOR.gris, V(B.x, B.y - 0.2, 6.88), V(0, 0, 1), 12, TIPO.metal);
+  a.tubo(V(B.x, B.y - 0.2, 6.86), V(B.x, B.y - 0.2, B.z), 0.035, COLOR.gris, 8, TIPO.metal);
+  a.tubo(V(B.x, B.y - 0.2, B.z), V(B.x, B.y, B.z), 0.035, COLOR.gris, 8, TIPO.metal);
+  a.esfera(0.042, COLOR.gris, [B.x, B.y - 0.2, B.z], TIPO.metal);
+  caja(B.x - 0.06, B.y - 0.26, 6.86, B.x + 0.06, B.y + 0.02, B.z + 0.06);
+  caja(B.x - 0.62, B.y, B.z - 0.62, B.x + 0.62, B.y + 0.85, B.z + 0.62);           // lo que barre el plato
+
+  // ---- faldón entre el casco abierto del Nodo y la Cúpula (antes quedaba un hueco de 68 cm al interior)
+  faldonCupula(a);
+  {
+    // paredes y placa por tramos: el hueco de la Cúpula queda libre, como el casco abierto de antes
+    const { x: X, yBorde, yBase, plano } = FALDON, z0 = CASCOS[1].z0, z1 = CASCOS[1].z1, zc = (z0 + z1) / 2;
+    for (const s of [-1, 1]) {
+      caja(Math.min(s * X, s * (X + 0.02)), yBase - 0.02, z0, Math.max(s * X, s * (X + 0.02)), yBorde, z1);
+      caja(Math.min(s * plano, s * X), yBase - 0.02, z0, Math.max(s * plano, s * X), yBase + 0.02, z1);
+      caja(-X, yBase - 0.02, Math.min(zc + s * plano, zc + s * (zc - z0)), X, yBase + 0.02, Math.max(zc + s * plano, zc + s * (zc - z0)));
+    }
+  }
 
   // ---- antenas fijas, cámaras, sensores y luces de navegación
   for (const [x, y, z, largo] of [[0.9, 1.5, -10.2, 1.4], [-0.9, 1.5, -10.2, 1.1], [0, VIGA_Y, -3.2, 1.6]]) {
@@ -959,8 +1090,9 @@ export function crearExterior(sol, colorSol) {
   }
   a.tubo(V(0, VIGA_Y, -1.2), V(0, VIGA_Y + 0.85, -1.2), 0.012, COLOR.gris, 5);
   a.disco(0.12, 0.02, COLOR.gris, V(0, VIGA_Y + 0.04, -1.2), V(0, 1, 0), 12, TIPO.metal);
-  camara(a, V(1.5, 1.62, -2.0), V(3.2, 1.0, -5.0));
-  camara(a, V(-1.5, 1.62, 4.6), V(-3.2, 1.0, 7.5));
+  // a 2,30 m del eje: la carcasa quedaba metida en el casco (2,10 m); la de babor, fuera del aro de z = 4,66
+  camara(a, V(1.563, 1.688, -2.0), V(3.2, 1.0, -5.0));
+  camara(a, V(-1.563, 1.688, 4.2), V(-3.2, 1.0, 7.5));
   camara(a, V(0.0, VIGA_Y + 0.3, 6.35), V(0.0, VIGA_Y - 0.2, -2.0));                 // mira a lo largo de la viga
   a.tubo(V(0, VIGA_Y + 0.03, 6.35), V(0, VIGA_Y + 0.13, 6.35), 0.025, COLOR.gris, 6, TIPO.metal);
   for (const [f, z] of [[rad(145), 1.0], [rad(62), 0.95]]) {                         // domos de sensores
@@ -968,9 +1100,11 @@ export function crearExterior(sol, colorSol) {
     a.sumar(new THREE.SphereGeometry(0.075, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), COLOR.vidrio, TIPO.vidrio, m.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.03, 0)));
     a.cajaEn(m, 0.2, 0.03, 0.2, COLOR.acero, [0, 0.015, 0], TIPO.metal);
   }
-  a.esfera(0.05, COLOR.rojo, [-2.14, 0, -2.1], TIPO.luz);                             // babor: roja
-  a.esfera(0.05, COLOR.verde, [2.14, 0, -2.1], TIPO.luz);                             // estribor: verde
-  for (const x of [-2.1, 2.1]) a.disco(0.07, 0.03, COLOR.oscuro, V(x, 0, -2.1), V(1, 0, 0), 10, TIPO.metal);
+  // babor: roja, sobre el panel de protección (a 2,17 m; antes quedaba dentro de él); estribor: verde, sobre el casco
+  for (const [x, color] of [[-2.185, COLOR.rojo], [2.115, COLOR.verde]]) {
+    a.disco(0.07, 0.03, COLOR.oscuro, V(x, 0, -2.1), V(1, 0, 0), 10, TIPO.metal);
+    a.esfera(0.05, color, [x + Math.sign(x) * 0.05, 0, -2.1], TIPO.luz);
+  }
   a.esfera(0.055, COLOR.luz, [0, VIGA_Y + 0.1, 6.5], TIPO.baliza);
   a.esfera(0.055, COLOR.luz, [0, -2.08, -10.2], TIPO.baliza);
   a.esfera(0.045, COLOR.luz, [0, VIGA_Y + 0.1, -8.0], TIPO.baliza);
@@ -980,12 +1114,13 @@ export function crearExterior(sol, colorSol) {
   for (const [r, z0, z1, f0, f1] of [
     [2.10, -4.72, -3.32, 2.62, 3.22], [2.10, -3.22, -1.82, 2.62, 3.22], [2.10, -1.72, 0.48, 2.62, 3.22],
     [2.10, -4.72, -3.32, 4.02, 4.62], [2.10, -3.22, -1.82, 4.02, 4.62],
-    [2.10, 3.74, 5.1, 2.72, 3.32], [2.10, 5.2, 6.7, 2.72, 3.32], [2.10, 3.74, 5.1, 4.02, 4.62], [2.10, 5.2, 6.7, 4.02, 4.62],
+    // a babor el brazo del radiador sale en z = 5,2 (ángulo 2,87 rad): los paneles le dejan lugar
+    [2.10, 3.74, 5.05, 2.72, 3.32], [2.10, 5.35, 6.7, 2.72, 3.32], [2.10, 3.74, 5.1, 4.02, 4.62], [2.10, 5.2, 6.7, 4.02, 4.62],
     [1.72, -8.6, -7.2, 2.42, 3.0], [1.72, -6.5, -5.05, 2.42, 3.0],
   ]) panelEscudo(a, r, z0, z1, f0, f1);
-  for (const [r, z, f] of [[1.76, 2.9, rad(150)], [1.76, 1.2, rad(200)], [1.72, -6.0, rad(28)], [2.04, -9.4, rad(205)], [2.10, -0.4, rad(300)]]) placaMantenimiento(a, r, z, f);
-  for (const [r, z0, z1, f, color] of [[2.10, -4.75, 0.5, rad(212), COLOR.gris], [2.10, -4.75, 0.5, rad(218), COLOR.dorado], [2.10, 3.7, 6.75, rad(212), COLOR.gris], [1.72, -8.6, -5.0, rad(330), COLOR.gris]]) conducto(a, r, z0, z1, f, 0.02, color);
-  accesorioCaptura(a, R.captura, 2.10, -2.5, rad(300));
+  for (const [r, z, f] of [[1.76, 2.9, rad(150)], [1.76, 1.2, rad(200)], [1.72, -5.75, rad(28)], [2.04, -9.4, rad(205)], [2.10, 0.05, rad(300)]]) placaMantenimiento(a, r, z, f);
+  for (const [r, z0, z1, f, color] of [[2.10, -4.75, 0.5, rad(212), COLOR.gris], [2.10, -4.75, 0.5, rad(218), COLOR.dorado], [2.10, 3.7, 6.75, rad(212), COLOR.gris], [1.72, -8.55, -5.08, rad(330), COLOR.gris]]) conducto(a, r, z0, z1, f, 0.02, color, zAros);
+  accesorioCaptura(a, R.captura, 2.10, -2.1, rad(300));      // entre los aros de -2,68 y -1,56
   accesorioCaptura(a, R.captura, 2.04, -10.0, rad(160));
 
   // ---- señalética: nombre, módulos y bandera
@@ -1011,13 +1146,15 @@ export function crearExterior(sol, colorSol) {
     }
     barandas.push({ a: p0, b: p1, nombre: 'Pasamanos_Exterior' });
   }
-  a.caja(0.12, 0.12, 0.12, COLOR.amarillo, [ESCLUSA.ancla.x, ESCLUSA.ancla.y, ESCLUSA.ancla.z]);   // anclaje del cable
-  a.sumar(new THREE.TorusGeometry(0.05, 0.012, 5, 14).rotateY(Math.PI / 2), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(ESCLUSA.ancla.x + 0.075, ESCLUSA.ancla.y, ESCLUSA.ancla.z));
+  // anclaje del cable, sobre la puerta entre el aro de detalle (0,43 m) y el aro amarillo (0,55 m): antes estaba
+  // en 0,55 m y se metía en el aro amarillo
+  a.caja(0.10, 0.10, 0.10, COLOR.amarillo, [ESCLUSA.ancla.x, ESCLUSA.ancla.y, ESCLUSA.ancla.z]);
+  a.sumar(new THREE.TorusGeometry(0.045, 0.011, 5, 14).rotateY(Math.PI / 2), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(ESCLUSA.ancla.x + 0.065, ESCLUSA.ancla.y, ESCLUSA.ancla.z));
   const anclajes = [ESCLUSA.ancla.clone()];
   for (const [i, p, normal, arriba] of [
     [2, V(0.2, VIGA_Y + 0.03, 6.0), V(0, 1, 0), V(0, 0, -1)], [3, V(0.2, VIGA_Y + 0.03, 0.85), V(0, 1, 0), V(0, 0, -1)],
     [4, V(0.2, VIGA_Y + 0.03, -5.65), V(0, 1, 0), V(0, 0, -1)], [5, V(0.2, VIGA_Y + 0.03, 3.45), V(0, 1, 0), V(0, 0, -1)],
-    [6, V(Math.cos(rad(34)) * 2.11, Math.sin(rad(34)) * 2.11, 4.7), V(Math.cos(rad(34)), Math.sin(rad(34)), 0), V(0, 0, 1)],
+    [6, V(Math.cos(rad(34)) * 2.11, Math.sin(rad(34)) * 2.11, 4.88), V(Math.cos(rad(34)), Math.sin(rad(34)), 0), V(0, 0, 1)],
   ]) {
     a.sumar(new THREE.TorusGeometry(0.045, 0.011, 5, 14), COLOR.amarillo, TIPO.normal, marcoPlano(p.clone().addScaledVector(normal, 0.03), arriba.clone(), normal));
     a.disco(0.03, 0.03, COLOR.oscuro, p.clone().addScaledVector(normal, 0.012), normal, 8);
@@ -1051,7 +1188,7 @@ export function crearExterior(sol, colorSol) {
   }
 
   const base = new THREE.Group();                 // acimut de la antena principal, sobre el Nodo
-  base.position.set(0, VIGA_Y + 0.03, 2.11);
+  base.position.set(0, VIGA_Y + 0.10, 2.11);
   const am = new Armado().tubo(V(0, 0, 0), V(0, 0.95, 0), 0.07, COLOR.gris, 10, TIPO.metal).caja(0.3, 0.14, 0.3, COLOR.oscuro, [0, 0.07, 0], [0, 0, 0], TIPO.metal).caja(0.34, 0.16, 0.12, COLOR.gris, [0, 0.95, 0], [0, 0, 0], TIPO.metal);
   am.sumar(new THREE.TorusGeometry(0.16, 0.014, 4, 16).rotateX(Math.PI / 2), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0.15, 0));
   for (const x of [-0.19, 0.19]) am.caja(0.04, 0.22, 0.1, COLOR.acero, [x, 0.95, 0], [0, 0, 0], TIPO.metal);       // horquilla
@@ -1064,13 +1201,15 @@ export function crearExterior(sol, colorSol) {
   base.add(mastil, platoPrincipal);
   grupo.add(base);
   const base2 = new THREE.Group();                // antena secundaria, en el fondo de Tacuarembó
-  base2.position.set(0.9, 1.2, 6.9);
+  // en la punta de un brazo de 0,69 m: el plato barre un cilindro de ~0,6 m alrededor de su eje y antes, a 4 cm
+  // de la tapa, se metía en ella al girar
+  base2.position.copy(BASE_ANTENA_FONDO);
   const plato2 = new THREE.Mesh(plato(0.42, null), material);
   plato2.position.set(0, 0.35, 0.08);
   base2.add(new THREE.Mesh(new Armado().tubo(V(0, 0, 0), V(0, 0.35, 0), 0.04, COLOR.gris, 8, TIPO.metal).caja(0.14, 0.06, 0.14, COLOR.oscuro, [0, 0.03, 0], [0, 0, 0], TIPO.metal).terminar(), material), plato2);
   grupo.add(base2);
   const antenas = new AntennaController([{ base, plato: platoPrincipal, periodo: 46 }, { base: base2, plato: plato2, periodo: 71 }]);
-  caja(-0.6, VIGA_Y, 1.6, 0.6, VIGA_Y + 1.9, 2.9);
+  caja(-0.6, VIGA_Y, 1.6, 0.6, VIGA_Y + 1.97, 2.9);
 
   colisiones.construir();
   const mallaTraje = new THREE.Mesh(traje(R), material);

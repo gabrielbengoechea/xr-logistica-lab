@@ -10,7 +10,8 @@
 // Geografía: dos capas en proyección azimutal de Lambert centrada en el nadir (ver artigas1-vr/Blender/tierra.py),
 // cada una con textura de día y de luces nocturnas. Las luces usan las mismas coordenadas que el terreno, así
 // que quedan pegadas a la superficie. Costo: 1 llamada de dibujo para la Tierra y la atmósfera, 1 para las
-// estrellas y 1 para el sol.
+// estrellas y 1 para el sol. Por píxel, la capa de detalle, las nubes y el resto de la superficie se calculan
+// solo donde hacen falta (ver el shader): desde afuera la Tierra ocupa media pantalla y era lo más caro.
 import * as THREE from 'three';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 
@@ -100,38 +101,54 @@ const FRAG_TIERRA = `
     vec2 plano = sqrt(2.0 / (1.0 + max(nl.y, -0.9))) * vec2(nl.x, -nl.z);
     vec2 uvB = 0.5 + plano / (2.0 * uRho.x);
     vec2 uvD = 0.5 + plano / (2.0 * uRho.y);
+    // La capa base se lee siempre, fuera de los «if»: el horizonte (la vista más rasante) queda con su filtrado
+    // de siempre. La de detalle (Uruguay y el Río de la Plata, cerca del nadir) solo donde se usa: sus derivadas
+    // se toman acá, con todos los píxeles juntos, porque adentro de un «if» no valen y el mip saldría mal. Lo
+    // demás de la superficie (detalle, nubes, brillo, bruma) se salta fuera del disco, en la franja de atmósfera.
+    vec3 baseDia = texture2D(uBaseDia, uvB).rgb;
+    vec2 baseNoche = texture2D(uBaseNoche, uvB).rg;
+    vec2 dxD = dFdx(uvD), dyD = dFdy(uvD);
+    float finoN = fwidth(nl.x) + fwidth(nl.y);
     float enDetalle = 1.0 - smoothstep(0.78, 0.97, length(plano) / uRho.y);
-    vec3 albedo = mix(texture2D(uBaseDia, uvB).rgb, texture2D(uDetDia, uvD).rgb, enDetalle);
-    vec2 nocheAgua = mix(texture2D(uBaseNoche, uvB).rg, texture2D(uDetNoche, uvD).rg, enDetalle);
-    float luz = pow(nocheAgua.r, 2.6);               // rojo: luces urbanas (la textura guarda la raíz; algo más de contraste)
-    float agua = nocheAgua.g;                        // verde: mar, ríos, lagos y embalses
-    // nubes sutiles fuera de la zona de detalle: Uruguay, el Río de la Plata y Buenos Aires quedan despejados
-    float nube = nubes(nl, fwidth(nl.x) + fwidth(nl.y)) * smoothstep(1.05, 1.7, length(plano) / uRho.y) * 0.75;
-    albedo = mix(albedo, vec3(0.50, 0.51, 0.53), nube);
-    agua *= 1.0 - nube;
-    luz *= 1.0 - 0.8 * nube;
-
-    float dia = smoothstep(-0.08, 0.22, mu);
-    vec3 colorSol = mix(vec3(1.0, 0.40, 0.14), vec3(1.0, 0.96, 0.90), smoothstep(0.0, 0.32, mu));
-    vec3 color = albedo * colorSol * dia * 2.1;
-    // crepúsculo: el terreno recibe la luz del cielo y el agua lo refleja (por eso ríos y embalses se destacan)
-    float crepusculo = smoothstep(-0.30, 0.0, mu) * (1.0 - dia);
-    color += mix(albedo * vec3(0.40, 0.41, 0.47), vec3(0.050, 0.075, 0.140) + albedo * 0.10, agua) * crepusculo;
-    color += vec3(1.0, 0.62, 0.34) * agua * dia * (1.0 - dia) * 0.10;                       // reflejo cálido en el terminador
-    color += albedo * 0.012;
-    // brillo del sol sobre el agua (mar, Río de la Plata, embalses): un reflejo concentrado y un lustre ancho y
-    // débil alrededor. Solo en el lado iluminado; con el sol bajo queda cálido y cerca del borde, como en las
-    // fotos desde la órbita. La tierra firme no brilla.
-    vec3 medio = normalize(uSol - r);
-    float nh = max(dot(n, medio), 0.0);
-    float brillo = (pow(nh, 220.0) * 0.9 + pow(nh, 24.0) * 0.05) * agua * smoothstep(-0.02, 0.10, mu);
-    color += colorSol * brillo;
-    float noche = smoothstep(0.03, -0.09, mu);       // las ciudades se encienden a medida que entran en la noche
-    color += vec3(1.0, 0.60, 0.24) * luz * noche * 3.0;
-    // bruma: más atmósfera cuanto más rasante se mira
+    float pesoNube = smoothstep(1.05, 1.7, length(plano) / uRho.y) * 0.75;
+    vec3 color = vec3(0.0);
     float rasante = pow(1.0 - max(dot(n, -r), 0.0), 4.0);
-    vec3 cielo = cieloEn(mu);
-    color = mix(color, cielo, rasante * 0.62) + cielo * 0.03;
+    if (cobertura > 0.0) {
+      vec3 albedo = baseDia;
+      vec2 nocheAgua = baseNoche;
+      if (enDetalle > 0.0) {
+        albedo = mix(albedo, textureGrad(uDetDia, uvD, dxD, dyD).rgb, enDetalle);
+        nocheAgua = mix(nocheAgua, textureGrad(uDetNoche, uvD, dxD, dyD).rg, enDetalle);
+      }
+      float luz = pow(nocheAgua.r, 2.6);               // rojo: luces urbanas (la textura guarda la raíz; algo más de contraste)
+      float agua = nocheAgua.g;                        // verde: mar, ríos, lagos y embalses
+      // nubes sutiles fuera de la zona de detalle: Uruguay, el Río de la Plata y Buenos Aires quedan despejados
+      float nube = pesoNube > 0.0 ? nubes(nl, finoN) * pesoNube : 0.0;
+      albedo = mix(albedo, vec3(0.50, 0.51, 0.53), nube);
+      agua *= 1.0 - nube;
+      luz *= 1.0 - 0.8 * nube;
+
+      float dia = smoothstep(-0.08, 0.22, mu);
+      vec3 colorSol = mix(vec3(1.0, 0.40, 0.14), vec3(1.0, 0.96, 0.90), smoothstep(0.0, 0.32, mu));
+      color = albedo * colorSol * dia * 2.1;
+      // crepúsculo: el terreno recibe la luz del cielo y el agua lo refleja (por eso ríos y embalses se destacan)
+      float crepusculo = smoothstep(-0.30, 0.0, mu) * (1.0 - dia);
+      color += mix(albedo * vec3(0.40, 0.41, 0.47), vec3(0.050, 0.075, 0.140) + albedo * 0.10, agua) * crepusculo;
+      color += vec3(1.0, 0.62, 0.34) * agua * dia * (1.0 - dia) * 0.10;                       // reflejo cálido en el terminador
+      color += albedo * 0.012;
+      // brillo del sol sobre el agua (mar, Río de la Plata, embalses): un reflejo concentrado y un lustre ancho y
+      // débil alrededor. Solo en el lado iluminado; con el sol bajo queda cálido y cerca del borde, como en las
+      // fotos desde la órbita. La tierra firme no brilla.
+      vec3 medio = normalize(uSol - r);
+      float nh = max(dot(n, medio), 0.0);
+      float brillo = (pow(nh, 220.0) * 0.9 + pow(nh, 24.0) * 0.05) * agua * smoothstep(-0.02, 0.10, mu);
+      color += colorSol * brillo;
+      float noche = smoothstep(0.03, -0.09, mu);       // las ciudades se encienden a medida que entran en la noche
+      color += vec3(1.0, 0.60, 0.24) * luz * noche * 3.0;
+      // bruma: más atmósfera cuanto más rasante se mira
+      vec3 cielo = cieloEn(mu);
+      color = mix(color, cielo, rasante * 0.62) + cielo * 0.03;
+    }
 
     // ---- atmósfera por fuera del disco: se apaga con la altura del rayo
     vec3 nAtm = normalize(o - r * b);
