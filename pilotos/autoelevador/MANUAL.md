@@ -132,6 +132,23 @@ Botones de acelerador, freno, volante, horquillas, inclinación hacia atrás y b
 - **Marcha:** además de la pantalla del tablero (que queda detrás del volante), hay una pantalla en el parante derecho del techo con
   la marcha (F, N, R), la velocidad y la altura de las horquillas. En la VR la marcha también aparece grande en la visera.
 
+### Apariencia y calidad gráfica
+
+- **Luz:** cenital fría de lucernarios con sombras suaves, focos bajo seis luminarias (estanterías, retiro, despacho e inicio),
+  luminarias y lucernarios encendidos, y reflejos tomados del propio depósito (el entorno se captura al cargar).
+- **Luces del equipo, siempre ligadas a lo que pasa:** faros de trabajo con la llave, baliza ámbar intermitente con el equipo
+  encendido, luces de freno al frenar, luces de reversa y el punto azul de advertencia en el piso detrás del equipo en marcha atrás.
+- **Depósito:** almacenaje en bloque con film stretch, un rack selectivo lateral cargado, protectores de puntales, extintores con
+  cartel, bolardos y semáforo en el portón, zona de carga demarcada, flechas de circulación, huellas de rodado y un cartel colgante
+  del pasillo. Las cargas nuevas usan la misma geometría y los mismos materiales PBR del modelo. El rack lateral, el almacenaje y los
+  bolardos son sólidos (el rack cuenta como estantería al golpearlo).
+- **Cámara exterior:** si no la movés, se acomoda sola detrás del equipo cuando avanza; no atraviesa paredes, estanterías ni el
+  almacenaje; pasa suave entre cabina y exterior; tiembla un instante al chocar (nunca en la VR).
+- **Panel de instrumentos:** velocímetro con el límite de 10 km/h, altura de horquillas, inclinación del mástil, carga en kg y en
+  porcentaje de la capacidad a 600 mm, estado de seguridad y objetivo; se marca en rojo ante un golpe.
+- **Calidad gráfica** (Configuración): *Automática* elige Alta en la computadora y Media en el celular. Alta: sombras de 2048 y focos.
+  Media: sombras de 1024, sin focos. Baja: sin sombras. En la VR se usa Media con la sombra actualizada un cuadro sí y uno no.
+
 ## Tomar y dejar un pallet
 
 1. Horquillas abajo (o a la altura del nivel), de frente al lado de 80 cm del pallet.
@@ -154,6 +171,8 @@ Sin compilación: HTML y módulos ES con three.js r186 desde jsDelivr (mapa de i
 | `src/seguridad.js` | Monitor de seguridad (lógica pura): recibe una foto del estado y devuelve infracciones, procedimientos y el semáforo |
 | `src/escuela.js` | Módulo 1: puntos sobre el modelo, cuestionarios, placa, triángulo de estabilidad e inspección |
 | `src/peatones.js` | Peatones con chaleco y paso de cebra |
+| `src/ambiente.js` | Luz, sombras, entorno reflejado, materiales, niveles de calidad y equipamiento del depósito (instancias) |
+| `src/equipo.js` | Faros, baliza, luces de freno y reversa y punto azul del autoelevador, ligados a su estado |
 | `src/sonido.js` | Sonido sintetizado (Web Audio): motor, bomba hidráulica, bocina, alarma de retroceso y alertas |
 | `src/historial.js` | Historial en `localStorage` |
 

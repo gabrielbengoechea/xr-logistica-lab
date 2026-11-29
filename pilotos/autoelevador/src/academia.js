@@ -57,7 +57,7 @@ export function iniciarAcademia(m) {
     $('menu').hidden = false;
     // vista general del depósito detrás del menú
     m.setCamMode('exterior'); ctl.camLibre = true;
-    m.orbit.target.set(0, 1.2, -1.5); m.camera.position.set(-10.5, 7.5, 11.5); m.orbit.update();
+    m.orbit.target.set(1.5, 1.4, -3.5); m.camera.position.set(-12.6, 5.6, 9.0); m.orbit.update();
     $('hTitulo').textContent = 'XR Logística Lab'; $('hSub').textContent = 'Centro de entrenamiento';
     pintarMenu();
   }
@@ -78,6 +78,9 @@ export function iniciarAcademia(m) {
   $('cfSonido').addEventListener('change', (e) => { cfg.sonido = e.target.checked; sonido.activo = cfg.sonido; guardarCfg(cfg); });
   $('cfAyudas').addEventListener('change', (e) => { cfg.ayudas = e.target.checked; guardarCfg(cfg); });
   $('cfVibra').addEventListener('change', (e) => { cfg.vibra = e.target.checked; m.setHaptics(cfg.vibra); guardarCfg(cfg); });
+  $('cfCalidad').value = cfg.calidad;
+  m.calidad?.(cfg.calidad);
+  $('cfCalidad').addEventListener('change', (e) => { cfg.calidad = e.target.value; m.calidad?.(cfg.calidad); guardarCfg(cfg); });
   $('cfNombre').addEventListener('input', (e) => { cfg.nombre = e.target.value.trim(); guardarCfg(cfg); });
   $('cfBorrar').addEventListener('click', () => {
     if (confirm('¿Borrar todo el historial de resultados de este navegador? No se puede deshacer.')) { historial.borrar(); pintarMenu(); m.say('Historial borrado'); }
@@ -646,7 +649,7 @@ export function iniciarAcademia(m) {
 }
 
 function leerCfg() {
-  const def = { sonido: true, ayudas: true, vibra: true, nombre: '' };
+  const def = { sonido: true, ayudas: true, vibra: true, nombre: '', calidad: 'auto' };
   try { return { ...def, ...JSON.parse(localStorage.getItem('aea-config') || '{}') }; } catch { return def; }
 }
 function guardarCfg(c) { try { localStorage.setItem('aea-config', JSON.stringify(c)); } catch { /* nada */ } }
