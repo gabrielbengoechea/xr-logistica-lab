@@ -1,4 +1,4 @@
-"""Exporta los datos de la API como archivos para el sitio estático del tablero (GitHub Pages).
+"""Exporta los datos de la API y los pilotos WebXR como archivos para el sitio estático del tablero (GitHub Pages).
 
 Uso (desde la raíz del repositorio, después de `npm run build` en web-dashboard):
 
@@ -8,7 +8,8 @@ Escribe en el destino:
 
 - `datos/manifest.json`: la misma respuesta de `GET /api/v1/models/manifest`;
 - `datos/inventario.json` y `datos/inventario-<zona>.json`: `GET /api/v1/inventory`, completo y por zona;
-- `models/...`: los archivos que nombra el manifest (glb, usdz, fbx y blend).
+- `models/...`: los archivos que nombra el manifest (glb, usdz, fbx y blend);
+- `pilotos/...`: los pilotos WebXR (juegos, scripts, íconos y modelos para la web), sin las fuentes de Blender.
 
 Usa la app real con TestClient, así el sitio muestra exactamente lo que serviría el backend.
 """
@@ -44,6 +45,29 @@ def escribir(destino: Path, datos: object) -> None:
     destino.write_text(json.dumps(datos, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
+# Lo que no se publica de pilotos/: fuentes de Blender, scripts de generación y formatos de intercambio.
+EXCLUIR_PILOTOS = {"fuente", "herramientas"}
+EXTENSIONES_FUERA = {".blend", ".blend1", ".fbx", ".py"}
+
+
+def exportar_pilotos(origen: Path, destino: Path) -> int:
+    """Copia los pilotos WebXR al sitio y devuelve los bytes copiados. Los .glb completos quedan afuera si hay _web.glb."""
+    if not origen.is_dir():
+        return 0
+    copiados = 0
+    for ruta in sorted(origen.rglob("*")):
+        rel = ruta.relative_to(origen)
+        if not ruta.is_file() or EXCLUIR_PILOTOS & set(rel.parts) or ruta.suffix.lower() in EXTENSIONES_FUERA:
+            continue
+        if ruta.suffix == ".glb" and not ruta.stem.endswith("_web") and ruta.with_name(f"{ruta.stem}_web.glb").is_file():
+            continue
+        final = destino / rel
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ruta, final)
+        copiados += final.stat().st_size
+    return copiados
+
+
 def exportar(destino: Path) -> tuple[int, int]:
     """Devuelve (activos, bytes de modelos copiados)."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -58,14 +82,22 @@ def exportar(destino: Path) -> tuple[int, int]:
     for zona, datos in por_zona.items():
         escribir(destino / "datos" / f"inventario-{slug_zona(zona)}.json", datos)
 
-    copiados = 0
+    # Primero los pilotos: ya traen los modelos que el manifest nombra en /pilotos/
+    copiados = exportar_pilotos(settings.models_dir.parent / "pilotos", destino / "pilotos")
     for activo in manifest["assets"]:
         for url in activo["urls"].values():
             if not url:
                 continue
-            relativo = url.removeprefix("/models/")
-            origen = settings.models_dir / relativo
-            final = destino / "models" / relativo
+            if url.startswith("/pilotos/"):
+                relativo = url.removeprefix("/pilotos/")
+                origen = settings.models_dir.parent / "pilotos" / relativo
+                final = destino / "pilotos" / relativo
+            else:
+                relativo = url.removeprefix("/models/")
+                origen = settings.models_dir / relativo
+                final = destino / "models" / relativo
+            if final.is_file():
+                continue
             final.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(origen, final)
             copiados += final.stat().st_size
@@ -79,7 +111,7 @@ def main() -> None:
     parser.add_argument("destino", type=Path, help="Carpeta del sitio compilado (web-dashboard/dist)")
     args = parser.parse_args()
     activos, copiados = exportar(args.destino)
-    print(f"{activos} activos y {copiados / 1e6:.1f} MB de modelos en {args.destino}")
+    print(f"{activos} activos y {copiados / 1e6:.1f} MB de modelos y pilotos en {args.destino}")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,10 @@ describe('sitio estático', () => {
     expect(rutaEstatica('/api/v1/models/manifest', b)).toBe('/xr-logistica-lab/datos/manifest.json')
     expect(rutaEstatica('/api/v1/inventory', b)).toBe('/xr-logistica-lab/datos/inventario.json')
     expect(rutaEstatica('/api/v1/inventory?zone=Pa%C3%B1ol', b)).toBe('/xr-logistica-lab/datos/inventario-panol.json')
-    expect(rutaEstatica('/models/proyectos/robot/robot-6-ejes.glb', b)).toBe('/xr-logistica-lab/models/proyectos/robot/robot-6-ejes.glb')
+    expect(rutaEstatica('/models/proyectos/puerto/puerto-sts.glb', b)).toBe('/xr-logistica-lab/models/proyectos/puerto/puerto-sts.glb')
+    expect(rutaEstatica('/pilotos/robot-6-ejes/modelo/Robot6Ejes_web.glb', b)).toBe(
+      '/xr-logistica-lab/pilotos/robot-6-ejes/modelo/Robot6Ejes_web.glb',
+    )
     expect(slugZona('Laboratorio espacial')).toBe('laboratorio-espacial')
     expect(slugZona('A-Racks')).toBe('a-racks')
   })

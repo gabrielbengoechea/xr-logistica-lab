@@ -3,7 +3,7 @@
 Entrenamiento de conducción de un autoelevador eléctrico contrapesado de 2.500 kg (**ORIENTAL E25**, marca ficticia) en un
 centro de distribución uruguayo. Funciona en el **Meta Quest** (VR, sentado), en la computadora y en el celular.
 
-**Abrir:** <https://gabrielbengoechea.github.io/quest-xr-pilotos/autoelevador/>
+**Abrir:** <https://gabrielbengoechea.github.io/xr-logistica-lab/pilotos/autoelevador/>
 
 ## Tareas
 

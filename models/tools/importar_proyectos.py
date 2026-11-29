@@ -4,14 +4,17 @@ Suma al laboratorio los modelos 3D de los otros proyectos, en models/proyectos/ 
 | Proyecto | Origen |
 |---|---|
 | Terminal portuaria | logistica3d: kit portuario de Blender (`tools/blender/kit_portuario/construir_todo.py`) |
-| Juego del montacargas | quest-xr-pilotos/autoelevador/modelo |
-| Atlas XR | quest-xr-pilotos/atlas-xr/modelo |
-| Brazo robótico (RA) | quest-xr-pilotos/robot-6-ejes/modelo |
+| Juego del montacargas | pilotos/autoelevador/modelo |
+| Atlas XR | pilotos/atlas-xr/modelo |
+| Brazo robótico (RA) | pilotos/robot-6-ejes/modelo |
 
-    python3 models/tools/importar_proyectos.py --quest ../quest-xr-pilotos --kit SALIDA_DEL_KIT [--kit OTRA_SALIDA]
+    python3 models/tools/importar_proyectos.py --kit SALIDA_DEL_KIT [--kit OTRA_SALIDA]
 
 `--kit` es la carpeta que escribe `construir_todo.py --out` del kit portuario: tiene un `<Activo>_web.glb` por activo.
 Se puede pasar varias veces (por ejemplo, si se armaron por separado las grúas y los buques).
+
+Los modelos de los pilotos WebXR (`pilotos/`, en este mismo repositorio) no se copian: el manifest apunta a sus archivos
+con rutas `../pilotos/...`, relativas a /models, así hay una sola copia de cada uno.
 
 Como models/glb, models/fbx y models/blend, esta carpeta no se edita a mano: se regenera con este script. El manifest de
 proyectos usa el mismo formato que models/manifest.json, más `proyecto` y `origen`. Los modelos de los proyectos no
@@ -31,15 +34,16 @@ import sys
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESTINO = os.path.join(RAIZ, "proyectos")
+PILOTOS = os.path.join(os.path.dirname(RAIZ), "pilotos")
 
 PROYECTOS = {
     "puerto": {"nombre": "Terminal portuaria", "origen": "logistica3d · kit portuario de Blender (tools/blender/kit_portuario)"},
-    "autoelevador": {"nombre": "Juego del montacargas", "origen": "quest-xr-pilotos · autoelevador/modelo"},
-    "atlas": {"nombre": "Atlas XR", "origen": "quest-xr-pilotos · atlas-xr/modelo"},
-    "robot": {"nombre": "Brazo robótico (RA)", "origen": "quest-xr-pilotos · robot-6-ejes/modelo"},
+    "autoelevador": {"nombre": "Juego del montacargas", "origen": "pilotos · autoelevador/modelo"},
+    "atlas": {"nombre": "Atlas XR", "origen": "pilotos · atlas-xr/modelo"},
+    "robot": {"nombre": "Brazo robótico (RA)", "origen": "pilotos · robot-6-ejes/modelo"},
 }
 
-# fuente: ("kit", archivo) o ("quest", ruta relativa). extras: otros formatos para descargar (usdz para la RA del iPhone).
+# fuente: ("kit", archivo) o ("quest", ruta relativa a pilotos/). extras: otros formatos para descargar (usdz para la RA del iPhone).
 # piezas: (nodo, nombre, material). encajes: (prefijo de nodo, acepta, tolerancia_m).
 ACTIVOS = [
     {
@@ -228,7 +232,7 @@ def r4(v):
 def fuente(args, f):
     tipo, rel = f
     if tipo == "quest":
-        return os.path.join(args.quest, rel)
+        return os.path.join(PILOTOS, rel)
     for d in args.kit:
         ruta = os.path.join(d, rel)
         if os.path.isfile(ruta):
@@ -236,19 +240,25 @@ def fuente(args, f):
     return os.path.join(args.kit[0] if args.kit else "", rel)
 
 
+def ubicar(a: dict, f, fmt: str, origen: str) -> str:
+    """Ruta relativa a /models que va al manifest. Los del kit se copian a proyectos/; los de pilotos/ se usan donde están."""
+    if f[0] == "quest":
+        return "../pilotos/" + f[1]
+    rel = f"proyectos/{a['proyecto']}/{a['id']}.{fmt}"
+    os.makedirs(os.path.join(DESTINO, a["proyecto"]), exist_ok=True)
+    shutil.copyfile(origen, os.path.join(RAIZ, rel))
+    return rel
+
+
 def importar(args, a: dict) -> dict:
     origen = fuente(args, a["fuente"])
     if not os.path.isfile(origen):
         raise FileNotFoundError(f"{a['id']}: no encuentro {origen}")
-    carpeta = os.path.join(DESTINO, a["proyecto"])
-    os.makedirs(carpeta, exist_ok=True)
-    archivos = {"glb": f"proyectos/{a['proyecto']}/{a['id']}.glb"}
-    shutil.copyfile(origen, os.path.join(RAIZ, archivos["glb"]))
+    archivos = {"glb": ubicar(a, a["fuente"], "glb", origen)}
     for fmt, f in a.get("extras", {}).items():
         ruta = fuente(args, f)
         if os.path.isfile(ruta):
-            archivos[fmt] = f"proyectos/{a['proyecto']}/{a['id']}.{fmt}"
-            shutil.copyfile(ruta, os.path.join(RAIZ, archivos[fmt]))
+            archivos[fmt] = ubicar(a, f, fmt, ruta)
         else:
             print(f"  aviso: {a['id']} sin {fmt} ({ruta})")
 
@@ -311,7 +321,6 @@ def importar(args, a: dict) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--quest", required=True, help="Copia local del repositorio quest-xr-pilotos")
     ap.add_argument("--kit", action="append", default=[], help="Salida de construir_todo.py del kit portuario (se puede repetir)")
     args = ap.parse_args(argv)
     if os.path.isdir(DESTINO):

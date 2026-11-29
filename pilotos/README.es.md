@@ -3,6 +3,8 @@
 Aplicaciones WebXR (three.js r186) pensadas para Meta Quest 2 y preparadas para Quest 3.
 No requieren instalación: se abren desde el navegador del visor.
 
+Están dentro de XR Logística Lab (antes eran el repositorio `quest-xr-pilotos`) y se eligen desde la portada de estudiantes: <https://gabrielbengoechea.github.io/xr-logistica-lab/>.
+
 | App | Archivo | Qué hace |
 |---|---|---|
 | Atlas Portuario XR | `atlas.html` | Globo en realidad mixta con 30 puertos (5 por región), 8 pasos estratégicos, 12 corredores y vistas 360° de Wikimedia Commons |
@@ -19,7 +21,7 @@ No requieren instalación: se abren desde el navegador del visor.
 
 1. Activar **GitHub Pages** en este repositorio (Settings › Pages › rama `main`, carpeta `/`).
 2. En el visor, marcar la mesa en *Ajustes › Entorno físico › Configuración del espacio*.
-3. Abrir `https://<usuario>.github.io/quest-xr-pilotos/` en el navegador del Quest y elegir la app.
+3. Abrir <https://gabrielbengoechea.github.io/xr-logistica-lab/> en el navegador del Quest y elegir la app en la portada de estudiantes.
 4. Aceptar el permiso de acceso al espacio al entrar en realidad mixta.
 
 WebXR exige HTTPS; GitHub Pages ya lo provee.

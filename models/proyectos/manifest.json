@@ -373,9 +373,9 @@
       "nombre": "Autoelevador del juego",
       "categoria": "Equipos de manipulación",
       "descripcion": "El montacargas del juego en VR: mástil de dos etapas, carro con horquillas, palancas de elevación, inclinación y desplazamiento lateral, pedales y volante.",
-      "origen": "quest-xr-pilotos · autoelevador/modelo",
+      "origen": "pilotos · autoelevador/modelo",
       "archivos": {
-        "glb": "proyectos/autoelevador/juego-autoelevador.glb"
+        "glb": "../pilotos/autoelevador/modelo/Autoelevador_web.glb"
       },
       "bytes": {
         "glb": 2048572
@@ -506,9 +506,9 @@
       "nombre": "Depósito del juego",
       "categoria": "Almacenamiento",
       "descripcion": "La nave del juego: racks de 4 calles con 24 posiciones, 12 pallets con carga, conos y 3 zonas de entrega.",
-      "origen": "quest-xr-pilotos · autoelevador/modelo",
+      "origen": "pilotos · autoelevador/modelo",
       "archivos": {
-        "glb": "proyectos/autoelevador/juego-deposito.glb"
+        "glb": "../pilotos/autoelevador/modelo/Deposito_web.glb"
       },
       "bytes": {
         "glb": 2609468
@@ -850,10 +850,10 @@
       "nombre": "Atlas XR: globo logístico",
       "categoria": "Geografía logística",
       "descripcion": "Globo terráqueo con 39 puertos y pasos estratégicos y las principales rutas marítimas, sobre su base.",
-      "origen": "quest-xr-pilotos · atlas-xr/modelo",
+      "origen": "pilotos · atlas-xr/modelo",
       "archivos": {
-        "glb": "proyectos/atlas/atlas-xr.glb",
-        "usdz": "proyectos/atlas/atlas-xr.usdz"
+        "glb": "../pilotos/atlas-xr/modelo/AtlasXR_web.glb",
+        "usdz": "../pilotos/atlas-xr/modelo/AtlasXR.usdz"
       },
       "bytes": {
         "glb": 1327468,
@@ -913,10 +913,10 @@
       "nombre": "Brazo robótico de 6 ejes",
       "categoria": "Automatización",
       "descripcion": "Robot industrial articulado de la RA de mesa: base, hombro, brazo, codo y muñeca de 3 ejes.",
-      "origen": "quest-xr-pilotos · robot-6-ejes/modelo",
+      "origen": "pilotos · robot-6-ejes/modelo",
       "archivos": {
-        "glb": "proyectos/robot/robot-6-ejes.glb",
-        "usdz": "proyectos/robot/robot-6-ejes.usdz"
+        "glb": "../pilotos/robot-6-ejes/modelo/Robot6Ejes_web.glb",
+        "usdz": "../pilotos/robot-6-ejes/modelo/Robot6Ejes.usdz"
       },
       "bytes": {
         "glb": 964756,

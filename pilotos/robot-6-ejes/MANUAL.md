@@ -3,7 +3,7 @@
 Brazo robótico industrial de 6 ejes (tipo cobot) a escala real, con la placa **Universidad Tecnológica · ITR Norte**.
 Base de 18 cm, alcance de unos 88 cm, 8.122 triángulos y un solo material PBR.
 
-**Abrir:** <https://gabrielbengoechea.github.io/quest-xr-pilotos/robot-6-ejes/>
+**Abrir:** <https://gabrielbengoechea.github.io/xr-logistica-lab/pilotos/robot-6-ejes/>
 
 ## En la computadora o el celular
 

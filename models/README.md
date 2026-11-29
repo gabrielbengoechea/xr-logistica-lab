@@ -44,14 +44,14 @@ python3 models/tools/verificar_manifest.py       # el manifest coincide con los 
 
 ## Modelos de los otros proyectos
 
-`proyectos/` trae los modelos de los otros proyectos del equipo, para verlos en el visor junto a los del laboratorio. No se generan acá: los copia `tools/importar_proyectos.py` desde los paquetes originales y escribe `proyectos/manifest.json` leyendo cada `.glb` (medidas, triángulos, piezas y encajes).
+`proyectos/` trae los modelos de los otros proyectos del equipo, para verlos en el visor junto a los del laboratorio. No se generan acá: `tools/importar_proyectos.py` copia los del kit portuario y escribe `proyectos/manifest.json` leyendo cada `.glb` (medidas, triángulos, piezas y encajes). Los de los pilotos WebXR no se copian: el manifest los nombra donde están, en `../pilotos/` (el backend los sirve en `/pilotos/...`), así hay una sola copia de cada archivo.
 
 | Colección | Activos | Origen |
 |---|---|---|
 | Terminal portuaria | grúa STS, grúa RTG, buque Panamax, contenedor de 40', tractor de terminal | kit portuario de Blender de Logística 3D |
-| Juego del montacargas | autoelevador y depósito con racks, pallets y zonas de descarga | quest-xr-pilotos (`autoelevador/`) |
-| Atlas XR | globo logístico con puertos y rutas (`.glb` y `.usdz` para RA) | quest-xr-pilotos (`atlas-xr/`) |
-| Brazo robótico (RA) | brazo de 6 ejes (`.glb` y `.usdz` para RA) | quest-xr-pilotos (`brazo-robotico/`) |
+| Juego del montacargas | autoelevador y depósito con racks, pallets y zonas de descarga | `pilotos/autoelevador/` |
+| Atlas XR | globo logístico con puertos y rutas (`.glb` y `.usdz` para RA) | `pilotos/atlas-xr/` |
+| Brazo robótico (RA) | brazo de 6 ejes (`.glb` y `.usdz` para RA) | `pilotos/robot-6-ejes/` |
 
 Diferencias con los modelos del laboratorio:
 
@@ -60,5 +60,5 @@ Diferencias con los modelos del laboratorio:
 - las mallas auxiliares del kit (`UCX_` de colisión, `ShadowCatcher` y los LOD 1 a 3) no cuentan para medidas ni triángulos y el visor las oculta.
 
 ```bash
-python3 models/tools/importar_proyectos.py --quest ../quest-xr-pilotos --kit <salida del kit industrial> --kit <salida de buques y contenedores>
+python3 models/tools/importar_proyectos.py --kit <salida del kit industrial> --kit <salida de buques y contenedores>
 ```

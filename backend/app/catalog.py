@@ -28,6 +28,17 @@ def _leer(path: Path) -> dict | None:
         return json.load(f)
 
 
+PREFIJO_PILOTOS = "../pilotos/"
+"""Los modelos de los pilotos WebXR no se copian a /models: el manifest los nombra en pilotos/ con esta ruta relativa."""
+
+
+def url_archivo(rel: str, url_base: str = "/models") -> str:
+    """URL servida para un archivo del manifest: /models/<rel>, o /pilotos/<resto> si vive en la carpeta de los pilotos."""
+    if rel.startswith(PREFIJO_PILOTOS):
+        return "/pilotos/" + rel.removeprefix(PREFIJO_PILOTOS)
+    return f"{url_base.rstrip('/')}/{rel}"
+
+
 def _activo(a: dict, models_dir: Path, url_base: str, coleccion: tuple[str, str]) -> ModelAsset:
     archivos = {k: v for k, v in a["archivos"].items() if v}
     disponible = all((models_dir / rel).is_file() for rel in archivos.values())
@@ -41,7 +52,7 @@ def _activo(a: dict, models_dir: Path, url_base: str, coleccion: tuple[str, str]
         category=a["categoria"],
         description=a["descripcion"],
         files=ModelFiles(**archivos),
-        urls=ModelFiles(**{k: f"{url_base.rstrip('/')}/{v}" for k, v in archivos.items()}),
+        urls=ModelFiles(**{k: url_archivo(v, url_base) for k, v in archivos.items()}),
         sizes_bytes=a.get("bytes", {}),
         available=disponible,
         dimensions_m=a["medidas_m"],

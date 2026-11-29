@@ -26,7 +26,8 @@ export interface GrupoSimuladores {
   simuladores: Simulador[]
 }
 
-const PILOTOS = 'https://gabrielbengoechea.github.io/quest-xr-pilotos'
+/** Los pilotos WebXR de la carpeta pilotos/ se publican junto con esta portada. */
+const PILOTOS = 'https://gabrielbengoechea.github.io/xr-logistica-lab/pilotos'
 
 export const NOMBRE_AREA: Record<Area, string> = {
   puerto: 'Puerto',

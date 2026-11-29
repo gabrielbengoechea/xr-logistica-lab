@@ -14,6 +14,7 @@ Laboratorio de realidad mixta para enseñar logística e ingeniería. Tiene tres
 | `/backend` | API REST y WebSocket: inventario, telemetría de sesiones VR, manifest de modelos | Python 3.11+, FastAPI, Pydantic v2, SQLite |
 | `/web-dashboard` | Portada para elegir simulador, visor 3D de los modelos y panel del docente con métricas en vivo | React 18, TypeScript, Vite, Tailwind CSS, three.js y React Three Fiber |
 | `/vr-client` | App de realidad mixta: passthrough, manos, vista explotada, encajes y telemetría | Unity 6 (6000.0 LTS), C#, OpenXR, XR Interaction Toolkit 3, XR Hands, Meta OpenXR |
+| `/pilotos` | Pilotos WebXR: juego del montacargas (autoelevador), brazo robótico de 6 ejes, Atlas portuario, motor turbofán y RA de mesa; con sus modelos y fuentes de Blender. Antes eran el repo `quest-xr-pilotos` | HTML y JavaScript con three.js r186 y WebXR, sin compilación |
 | `/artigas1-vr` | Artigas-1: estación logística en órbita, gravedad cero, para Quest 2 con controles; usa la telemetría de `vr-client` (copiada en `Assets/XRLab/Telemetry`) | Unity 6, C# (namespace `Artigas1`), XR Interaction Toolkit 3, OpenXR; kit 3D en `artigas1-vr/Blender` (bpy) |
 
 ```
@@ -31,7 +32,7 @@ Quest (Unity) ──HTTP POST /api/v1/telemetry/session──▶ FastAPI ──W
 # Modelos (bpy 5.2 de pip o Blender 5.2)
 python3 models/tools/generar_modelos.py
 python3 models/tools/verificar_manifest.py     # revisa los dos manifests
-python3 models/tools/importar_proyectos.py --quest ../quest-xr-pilotos --kit DIR   # trae los modelos de los otros proyectos
+python3 models/tools/importar_proyectos.py --kit DIR   # trae los modelos del kit portuario y anota los de pilotos/
 
 # Backend
 cd backend && python3 -m pip install -r requirements-dev.txt
@@ -83,7 +84,7 @@ Unity -batchmode -quit -projectPath artigas1-vr -executeMethod Artigas1.Editor.B
 - **Contrato de datos:** el backend es la fuente de verdad (`backend/app/schemas.py`). Si cambia un campo, se actualizan en el mismo PR `web-dashboard/src/api/types.ts`, `vr-client/Assets/Scripts/Telemetry/TelemetryModels.cs` y su copia en `artigas1-vr/Assets/XRLab/Telemetry/TelemetryModels.cs`.
 - **Modelos 3D:**
   - se generan solo con `generar_modelos.py`; nada a mano en `glb/`, `fbx/` ni `blend/`;
-  - los de `proyectos/` se copian solo con `importar_proyectos.py`;
+  - los de `proyectos/` se copian solo con `importar_proyectos.py`; los de los pilotos no se copian, el manifest apunta a `../pilotos/`;
   - metros y Y arriba en glTF;
   - piezas `Part_*` y encajes `Snap_*` (ver `models/README.md`).
 - **Git:**
@@ -103,4 +104,5 @@ Unity -batchmode -quit -projectPath artigas1-vr -executeMethod Artigas1.Editor.B
 | Portada de estudiantes para elegir simulador y sitio en GitHub Pages | PR `feature/portal-estudiantes` |
 | Escenas Unity, prefabs y configuración XR del proyecto | Se arman en el editor de Unity a partir de los scripts (ver `vr-client/README.md`) |
 | Artigas-1: proyecto Unity (fase 1), kit 3D y recorrido web en la portada | PR `feature/artigas1` |
+| Pilotos WebXR (ex `quest-xr-pilotos`) en `pilotos/`, publicados en `/pilotos/` y sin modelos duplicados | PR `feature/pilotos` |
 | Autenticación de docentes y backend en la nube | Pendiente |

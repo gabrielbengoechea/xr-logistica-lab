@@ -2,7 +2,7 @@
 
 > Browser-based WebXR pilots for Meta Quest — logistics, industry and engineering experiences that open straight from the headset browser, with no installation.
 
-**[▶ Open the portal](https://gabrielbengoechea.github.io/quest-xr-pilotos/)** · Interfaces in Spanish · [Leer en español](README.es.md)
+**[▶ Open the portal](https://gabrielbengoechea.github.io/xr-logistica-lab/)** · Interfaces in Spanish · [Leer en español](README.es.md)
 
 Built with three.js (r186) and WebXR, designed for Meta Quest 2 and prepared for Quest 3. Several pilots also run on Android and iPhone.
 
@@ -21,7 +21,7 @@ The portal also links to VR walkthroughs I added to forks of simulators by [@sr-
 
 ## Using them on a Quest
 
-1. Open <https://gabrielbengoechea.github.io/quest-xr-pilotos/> in the Quest browser and choose an app.
+1. Open <https://gabrielbengoechea.github.io/xr-logistica-lab/> in the Quest browser and choose an app from the student portal.
 2. For mixed reality, set up your table in *Settings › Physical space › Space setup* and accept the space permission.
 
 WebXR requires HTTPS, which GitHub Pages provides.
