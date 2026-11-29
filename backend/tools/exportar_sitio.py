@@ -45,8 +45,8 @@ def escribir(destino: Path, datos: object) -> None:
     destino.write_text(json.dumps(datos, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
-# Lo que no se publica de pilotos/: fuentes de Blender, scripts de generación y formatos de intercambio.
-EXCLUIR_PILOTOS = {"fuente", "herramientas"}
+# Lo que no se publica de pilotos/: fuentes de Blender, scripts de generación, pruebas y formatos de intercambio.
+EXCLUIR_PILOTOS = {"fuente", "herramientas", "pruebas"}
 EXTENSIONES_FUERA = {".blend", ".blend1", ".fbx", ".py"}
 
 

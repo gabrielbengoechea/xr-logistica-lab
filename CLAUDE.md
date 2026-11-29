@@ -46,6 +46,10 @@ cd web-dashboard && npm test && npm run build && npm run lint
 # Sitio estático para GitHub Pages (lo publica .github/workflows/pages.yml en cada push a main)
 cd web-dashboard && XRLAB_BASE=/xr-logistica-lab/ VITE_SITIO_ESTATICO=1 npx vite build && cd .. && python3 backend/tools/exportar_sitio.py web-dashboard/dist
 
+# Piloto Autoelevador Academy (pilotos/autoelevador): lógica pura y pruebas en Chrome sobre el depósito real
+node pilotos/autoelevador/pruebas/logica.mjs
+(cd pilotos && python3 -m http.server 8766 &) ; python3 pilotos/autoelevador/pruebas/navegador.py
+
 # Cliente VR
 # Compilación de los scripts fuera de Unity, contra firmas mínimas de la API de Unity (sin licencia):
 cd vr-client/Tools/verificar-compilacion && dotnet build -warnaserror
@@ -105,4 +109,5 @@ Unity -batchmode -quit -projectPath artigas1-vr -executeMethod Artigas1.Editor.B
 | Escenas Unity, prefabs y configuración XR del proyecto | Se arman en el editor de Unity a partir de los scripts (ver `vr-client/README.md`) |
 | Artigas-1: proyecto Unity (fase 1), kit 3D y recorrido web en la portada | PR `feature/artigas1` |
 | Pilotos WebXR (ex `quest-xr-pilotos`) en `pilotos/`, publicados en `/pilotos/` y sin modelos duplicados | PR `feature/pilotos` |
+| Autoelevador Academy: 5 módulos, monitor de seguridad, peatones, puntaje sobre 100, informe e historial (ver `pilotos/autoelevador/AUDITORIA.md`) | PR `feature/autoelevador-academy` |
 | Autenticación de docentes y backend en la nube | Pendiente |
