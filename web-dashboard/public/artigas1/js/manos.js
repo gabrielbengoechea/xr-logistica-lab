@@ -124,6 +124,13 @@ const _q2 = new THREE.Quaternion();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _ejeZ = new THREE.Vector3(0, 0, 1);
+const _mw = new THREE.Matrix4();
+const _paso = new THREE.Vector3();
+const _antes = new THREE.Vector3();
+const _empuje = new THREE.Vector3();
+
+/** Mano física: radios de la palma y de la punta de los dedos, y largo máximo de cada paso del barrido. */
+export const MANO_FISICA = { radioPalma: 0.042, radioPunta: 0.018, paso: 0.02, salto: 0.6, radioCodo: 0.05, radioAntebrazo: 0.042 };
 
 /**
  * Matriz de una cápsula entre `a` y `b`. `rx` y `ry` son los radios de la sección; `ejeX` orienta el radio `rx`
@@ -236,6 +243,9 @@ function crearMano(indice) {
     muneca: new THREE.Vector3(), codo: new THREE.Vector3(), hombro: new THREE.Vector3(),
     pose: copiarPose(POSES.relajada), _matrices: Array.from({ length: PIEZAS_POR_MANO }, () => new THREE.Matrix4()),
     _puntaLocal: new THREE.Vector3(), _radioMango: 0.016,
+    // mano física: dónde se dibuja (frenada en las superficies), cuánto se corrió y cuánto «empuja» la real
+    posicionReal: new THREE.Vector3(), visual: new THREE.Vector3(), correccion: new THREE.Vector3(),
+    presion: new THREE.Vector3(), contacto: false, _visualListo: false,
   };
 }
 
@@ -487,6 +497,11 @@ float banda(float z, float c, float a) { float w = max(fwidth(z), 1e-4); return 
     this._rearmar();
     /** Guantes (uno por mano) cuando termina de cargar guante.bin; hasta entonces, las cápsulas. */
     this.guantes = null;
+    /**
+     * Colisión de las manos y los brazos: `(centro, radio) => boolean`. Saca la esfera de la geometría (modifica
+     * `centro`). Si no se asigna, las manos atraviesan todo como antes.
+     */
+    this.colisionar = null;
     this.escena = escena;
   }
 
@@ -562,12 +577,61 @@ float banda(float z, float c, float a) { float w = max(fwidth(z), 1e-4); return 
       m.botones[1] = !!b[5]?.pressed;             // B o Y
       m.botones[2] = !!b[3]?.pressed;             // clic del stick
     }
+    for (const m of this.lista) this._limitar(m, m.posicion);
     for (const m of this.lista) {
       // gatillo con histéresis: se arma al 60 % y se suelta al 30 %
       const antes = m.gatilloApretado;
       if (m.gatillo > 0.6) m.gatilloApretado = true; else if (m.gatillo < 0.3) m.gatilloApretado = false;
       m.gatilloNuevo = m.gatilloApretado && !antes;
     }
+  }
+
+  /**
+   * Mano física: la mano dibujada va de donde estaba hasta donde está el control en pasos cortos, y en cada paso
+   * se la saca de las superficies. Así se apoya y se desliza contra una pared o el brazo robótico en lugar de
+   * atravesarlos, aunque la mano real siga de largo. Deja `posicionReal` (el control), `visual` y `correccion`
+   * (visual - real), y `presion` (cuánto se metió la real: con eso el cuerpo se empuja contra la pared).
+   * Agarrada de una baranda o de una superficie no se limita: ahí la que se mueve es el cuerpo.
+   * @param {object} m @param {THREE.Vector3} objetivo  Dónde está el control (se sobrescribe con el resultado).
+   */
+  _limitar(m, objetivo) {
+    m.posicionReal.copy(objetivo);
+    if (!this.colisionar || m.agarre) {
+      m.visual.copy(objetivo);
+      m._visualListo = true;
+      m.correccion.set(0, 0, 0);
+      m.presion.set(0, 0, 0);
+      m.contacto = false;
+      return;
+    }
+    const F = MANO_FISICA;
+    if (!m._visualListo || m.visual.distanceTo(objetivo) > F.salto) {
+      // primera vez o salto por el mapa: empieza donde está el control
+      m.visual.copy(objetivo);
+      m._visualListo = true;
+    }
+    _paso.subVectors(objetivo, m.visual);
+    const pasos = Math.min(12, Math.max(1, Math.ceil(_paso.length() / F.paso)));
+    _paso.multiplyScalar(1 / pasos);
+    m.contacto = false;
+    for (let i = 0; i < pasos; i++) {
+      m.visual.add(_paso);
+      if (this.colisionar(m.visual, F.radioPalma)) m.contacto = true;
+    }
+    // la punta de los dedos también choca (lo que se mete primero cuando se señala o se aprieta un botón)
+    _antes.copy(m.punta).sub(m.posicion).add(m.visual);
+    if (m.punta.lengthSq() > 0 && _antes.distanceTo(m.visual) < 0.25) {
+      _empuje.copy(_antes);
+      if (this.colisionar(_empuje, F.radioPunta)) {
+        m.visual.add(_empuje.sub(_antes));
+        this.colisionar(m.visual, F.radioPalma);
+        m.contacto = true;
+      }
+    }
+    m.correccion.subVectors(m.visual, objetivo);
+    m.presion.copy(m.correccion).negate();
+    if (m.virtual) m.presion.set(0, 0, 0);       // la de escritorio no empuja el cuerpo
+    objetivo.copy(m.visual);
   }
 
   _poseObjetivo(m) {
@@ -627,10 +691,16 @@ float banda(float z, float c, float a) { float w = max(fwidth(z), 1e-4); return 
       const mango = (m.sostiene?.agarre?.radioMango ?? m._radioMango) + 0.0135 * this.grosor;
       _b.makeRotationZ(-Math.PI / 2).setPosition(mango, -0.012, 0.012);
       m.objeto.updateWorldMatrix(true, false);
+      // mano física: el cuerpo pudo moverse desde leer(); se vuelve a frenar contra las superficies y la mano se
+      // dibuja corrida lo que haga falta (la matriz del control, trasladada)
+      _v2.setFromMatrixPosition(m.objeto.matrixWorld);
+      this._limitar(m, _v2);
+      const mw = _mw.copy(m.objeto.matrixWorld);
+      mw.elements[12] += m.correccion.x; mw.elements[13] += m.correccion.y; mw.elements[14] += m.correccion.z;
       for (let i = 0; i < PIEZAS_POR_MANO; i++) {
         _c.multiplyMatrices(_b, m._matrices[i]);
         if (!derecha) _c.premultiply(ESPEJO).multiply(ESPEJO);
-        _c.premultiply(m.objeto.matrixWorld);
+        _c.premultiply(mw);
         if (i === 2) m.muneca.setFromMatrixPosition(_c);
         // con el guante cargado, las cápsulas de la mano no se dibujan (quedan el puño, los brazos y el cuerpo)
         this.malla.setMatrixAt(base + i, guante ? _cero : _c);
@@ -642,18 +712,29 @@ float banda(float z, float c, float a) { float w = max(fwidth(z), 1e-4); return 
           const hueso = guante.huesos[h];
           rigida(_c, m._matrices[PIEZA_DE_HUESO[h]]).premultiply(_b);
           if (!derecha) _c.premultiply(ESPEJO).multiply(ESPEJO);
-          hueso.matrixWorld.multiplyMatrices(m.objeto.matrixWorld, _c);
+          hueso.matrixWorld.multiplyMatrices(mw, _c);
         }
       }
       _v.copy(m._puntaLocal).applyMatrix4(_b);
       if (!derecha) _v.x = -_v.x;
-      m.punta.copy(_v).applyMatrix4(m.objeto.matrixWorld);
+      m.punta.copy(_v).applyMatrix4(mw);
       // --- puño, antebrazo y brazo: de la muñeca al hombro de ese lado
       const muneca = m.muneca;
       const lado = derecha ? 1 : -1;
       const hombro = m.hombro.copy(ojos).addScaledVector(arriba, -CUERPO.hombroAbajo).addScaledVector(derechaCuerpo, lado * CUERPO.hombroAncho).addScaledVector(frente, -0.03);
       _polo.copy(arriba).multiplyScalar(-0.75).addScaledVector(derechaCuerpo, lado * 0.55).addScaledVector(frente, -0.35);
       const elCodo = codo(hombro, muneca, _e.copy(_polo), CUERPO.brazo, CUERPO.antebrazo, m.codo);
+      if (this.colisionar && !m.virtual) {
+        // el brazo también tiene cuerpo: si el codo o el medio del antebrazo quedarían dentro de algo, el codo se
+        // corre hacia afuera (la mano ya está frenada; el codo es lo único libre de la cadena)
+        _empuje.set(0, 0, 0);
+        _antes.copy(elCodo);
+        if (this.colisionar(_antes, MANO_FISICA.radioCodo)) _empuje.add(_antes).sub(elCodo);
+        _x.lerpVectors(elCodo, muneca, 0.5);
+        _antes.copy(_x);
+        if (this.colisionar(_antes, MANO_FISICA.radioAntebrazo)) _empuje.addScaledVector(_antes.sub(_x), 2);
+        if (_empuje.lengthSq() > 1e-8) elCodo.add(_empuje.clampLength(0, 0.15));
+      }
       _d.subVectors(muneca, elCodo).normalize();
       this.malla.setMatrixAt(base + PIEZAS_POR_MANO, capsulaEntre(_c, _w.copy(muneca).addScaledVector(_d, -0.006), _e.copy(muneca).addScaledVector(_d, 0.006), 0.041 * g));
       if (this.cuerpoVisible) {

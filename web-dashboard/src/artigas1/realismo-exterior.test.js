@@ -86,6 +86,12 @@ describe('sol del exterior', () => {
     ala.updateMatrixWorld()
     const f0 = SombraSolar.firma(SOL, [ala])
     expect(SombraSolar.firma(SOL, [ala])).toBe(f0)
+    // un movimiento que no se vería (1 mm, 0,05°) no obliga a redibujar
+    ala.position.x = 0.001
+    ala.rotation.y = 0.0009
+    ala.updateMatrixWorld()
+    expect(SombraSolar.firma(SOL, [ala])).toBe(f0)
+    ala.position.x = 0
     ala.rotation.y = 0.01
     ala.updateMatrixWorld()
     expect(SombraSolar.firma(SOL, [ala])).not.toBe(f0)

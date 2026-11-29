@@ -21,6 +21,8 @@ const LUZ_AMARRADO = new THREE.Color(0x3ecf6e);
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _u = new THREE.Vector3();
+const _m = new THREE.Matrix4();
 const geoCorrea = new THREE.BoxGeometry(1, 1, 1);
 const geoBase = new THREE.BoxGeometry(0.05, 0.032, 0.036);
 const geoPalanca = new THREE.BoxGeometry(0.014, 0.075, 0.022).translate(0, 0.0375, 0);
@@ -71,18 +73,29 @@ export class Amarres {
     _v.set(-f.posicion.x, -f.posicion.y, 0);
     if (_v.lengthSq() < 1e-6) _v.set(1, 0, 0);
     _v.normalize().applyQuaternion(_q.copy(f.malla.quaternion).invert());
+    // a la cara del contenedor que más mira al pasillo (el eje del módulo queda en diagonal desde los racks)
+    const ax = Math.abs(_v.x), ay = Math.abs(_v.y), az = Math.abs(_v.z);
+    if (ax >= ay && ax >= az) _v.set(Math.sign(_v.x), 0, 0); else if (ay >= az) _v.set(0, Math.sign(_v.y), 0); else _v.set(0, 0, Math.sign(_v.z));
     const ext = Math.abs(_v.x) * a.tam.x / 2 + Math.abs(_v.y) * a.tam.y / 2 + Math.abs(_v.z) * a.tam.z / 2;
     a.trinquete.position.copy(a.centro).addScaledVector(_v, ext + 0.018);
     a.trinquete.quaternion.setFromUnitVectors(_w.set(0, 0, 1), _v);
-    // la correa rodea el contenedor por el lado del trinquete
-    a.correa.position.copy(a.centro);
+    // la correa cruza el frente del contenedor de lado a lado (de un borde del hueco al otro), como las cinchas de
+    // carga reales. Antes era una caja que lo envolvía y sobresalía del hueco: atravesaba los estantes.
+    _u.set(0, 1, 0).applyQuaternion(_q.copy(f.malla.quaternion).invert());       // arriba del mundo, en el marco local
+    _w.crossVectors(_u, _v).normalize();                                           // a lo largo del frente
+    _u.crossVectors(_v, _w).normalize();
+    a.largo = Math.abs(_w.x) * a.tam.x + Math.abs(_w.y) * a.tam.y + Math.abs(_w.z) * a.tam.z;
+    a.frente = ext;
+    a.correa.quaternion.setFromRotationMatrix(_m.makeBasis(_w, _u, _v));
+    a.dir = _v.clone();
   }
 
   _dibujar(f) {
     const a = f.datos.amarre;
     const k = a.amarrado ? 1 : a.dientes / DIENTES;
-    const flojo = 0.03 * (1 - k);                        // la correa floja se ve separada del contenedor
-    a.correa.scale.set(0.035, a.tam.y + 0.012 + flojo, a.tam.z + 0.012 + flojo);
+    const flojo = 0.022 * (1 - k);                       // la correa floja se separa del frente (hacia el pasillo)
+    a.correa.scale.set(a.largo - 0.012, 0.035, 0.004);           // apenas más corta que el hueco: no se mete en sus paredes
+    a.correa.position.copy(a.centro).addScaledVector(a.dir, a.frente + 0.004 + flojo);
     a.correa.material.color.copy(COLOR_FLOJA).lerp(COLOR_TENSA, k);
     a.luz.material.color.copy(a.amarrado ? LUZ_AMARRADO : LUZ_APOYADO);
     a.palanca.rotation.x = -1.1 * k;                     // la palanca baja con cada diente

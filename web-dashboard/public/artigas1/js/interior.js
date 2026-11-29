@@ -823,13 +823,31 @@ function bolsa(a, c, u, v, w, d, h, az) {
   a.sumar(caja(0.13, 0.014, 0.0008, -w * 0.12, 0.032, tope + 0.0035), az.elegir([COL.azul, COL.rojo, COL.amarillo, COL.verde]), mm, { ao: false });
   for (let b = 0; b < 12; b++) a.sumar(caja(az.entre(0.0015, 0.004), 0.03, 0.0005, -w * 0.12 - 0.045 + b * 0.0075, -0.012, tope + 0.0033), COL.tinta, mm, { ao: false });
   a.sumar(caja(w * 0.22, d * 0.8, 0.004, w * 0.3, 0, tope - 0.004), COL.velcro, mm);
-  // elásticos: de un enganche en la pared, por encima de la bolsa, a otro enganche
+  // elásticos: de un enganche en la pared, abrazando la bolsa, a otro enganche. El recorrido se calcula sobre la
+  // misma forma inflada de la tela (lados con panza y lomo arriba), con un margen: antes eran 5 puntos sueltos
+  // y el elástico cortaba la panza y la esquina de arriba de la bolsa.
+  const sup = (qx, qy, qz) => {
+    const cx = 1 - qx * qx, cy = 1 - qy * qy;
+    const lomo = 0.22 * h * cx * cy * qz;
+    const panza = 1 + 0.07 * Math.sin(Math.PI * qz) * Math.min(cx + 0.3, 1) * Math.min(cy + 0.3, 1);
+    return new THREE.Vector3(qx * (w / 2) * (1 + 0.05 * cy * qz) * panza, qy * (d / 2) * (1 + 0.05 * cx * qz) * panza, qz * h + lomo);
+  };
+  const margen = 0.0042 + 0.008;                                 // radio del elástico + arrugas de la tela
   for (const s of [-1, 1]) {
-    const y0 = s * d * 0.28, y1 = -s * d * 0.28;
-    const x0 = -w / 2 - 0.045, x1 = w / 2 + 0.045;
-    const pts = [new THREE.Vector3(x0, y0, 0.008), new THREE.Vector3(-w / 2, y0 * 0.7, h * 0.8), new THREE.Vector3(0, 0, tope + 0.006), new THREE.Vector3(w / 2, y1 * 0.7, h * 0.8), new THREE.Vector3(x1, y1, 0.008)];
-    a.sumar(tubo(pts, 0.0042, 18, null, 5).g, COL.negro, mm);
-    for (const [x, y] of [[x0, y0], [x1, y1]]) {
+    const qy0 = s * 0.56, qy1 = -s * 0.56;                       // cruza en diagonal, como antes
+    const qyEn = (t) => qy0 + (qy1 - qy0) * t;                   // t de 0 (lado -X) a 1 (lado +X)
+    const pts = [];
+    const x0 = -w / 2 - 0.05, x1 = w / 2 + 0.05;
+    pts.push(new THREE.Vector3(x0, qy0 * d / 2, 0.008));
+    for (const qz of [0.2, 0.45, 0.7, 0.9]) pts.push(sup(-1, qy0, qz).add(new THREE.Vector3(-margen, 0, 0)));
+    for (const qx of [-0.92, -0.7, -0.4, 0, 0.4, 0.7, 0.92]) {
+      const t = (qx + 1) / 2;
+      pts.push(sup(qx, qyEn(t), 1).add(new THREE.Vector3(qx * margen * 0.6, 0, margen)));
+    }
+    for (const qz of [0.9, 0.7, 0.45, 0.2]) pts.push(sup(1, qy1, qz).add(new THREE.Vector3(margen, 0, 0)));
+    pts.push(new THREE.Vector3(x1, qy1 * d / 2, 0.008));
+    a.sumar(tubo(pts, 0.0042, 40, null, 5).g, COL.negro, mm);
+    for (const [x, y] of [[x0, qy0 * d / 2], [x1, qy1 * d / 2]]) {
       a.sumar(new THREE.TorusGeometry(0.009, 0.0025, 4, 8).rotateX(Math.PI / 2).translate(x, y, 0.009), COL.amarillo, mm);
       a.sumar(caja(0.02, 0.02, 0.004, x, y, 0.002), COL.grisOsc, mm);
     }

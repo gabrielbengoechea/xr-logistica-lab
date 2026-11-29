@@ -27,6 +27,9 @@ export const PARAMETROS = {
   alcanceBaranda: 0.16,     // m: distancia a la que la mano toma una baranda
   alcanceApoyo: 0.10,       // m: distancia a la que la mano se apoya en una superficie
   cuadrosAlSoltar: 5,
+  // mano física: la mano que se apoya contra algo sin agarrarse empuja el cuerpo hacia atrás, como un resorte
+  rigidezMano: 30,          // 1/s²: aceleración por metro de mano «metida»
+  zonaMuertaMano: 0.015,    // m: menos que esto no empuja (temblor del control)
 };
 
 const _delta = new THREE.Vector3();
@@ -37,6 +40,7 @@ const _punto = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _cabeza = new THREE.Vector3();
 const _inicio = new THREE.Vector3();
+const _presion = new THREE.Vector3();
 
 /** Respuesta de la velocidad a un contacto de normal `n` (unitaria, hacia afuera de la superficie). */
 export function responderChoque(velocidad, n, p = PARAMETROS) {
@@ -153,6 +157,19 @@ export class Locomocion0G {
       if (n > 0) this.velocidad.multiplyScalar(1 / n);
       this.velocidad.clampLength(0, p.velocidadAlSoltar);
       this._hCant = 0;
+    }
+
+    // --- mano física: apoyar la mano y seguir empujando contra una pared aleja el cuerpo (sin agarrarse)
+    _presion.set(0, 0, 0);
+    for (const m of manos) {
+      if (!m.presion || m.sostiene) continue;
+      const l = m.presion.length();
+      if (l > p.zonaMuertaMano) _presion.addScaledVector(m.presion, (l - p.zonaMuertaMano) / l);
+    }
+    if (_presion.lengthSq() > 0) {
+      // la presión apunta hacia adentro de la superficie: el cuerpo va para el otro lado
+      this.velocidad.addScaledVector(_presion, -p.rigidezMano * dt);
+      this.velocidad.clampLength(0, p.velocidadAlSoltar);
     }
 
     // --- empuje: acelera, no fija la velocidad

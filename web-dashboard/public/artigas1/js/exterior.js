@@ -21,7 +21,7 @@
 // calculados en el shader, sin luces de escena); las partes que se mueven (dos alas, dos antenas) suman una
 // malla cada una y comparten el material. El grupo solo se dibuja en la caminata y desde la Cúpula.
 import * as THREE from 'three';
-import { GLSL_SOMBRA } from './sombra.js';
+import { GLSL_SOMBRA, VISOR_AUTONOMO } from './sombra.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SistemaColisiones } from './colisiones.js';
 import { dibujarBandera } from './bandera.js';
@@ -94,6 +94,8 @@ export const UCP = Object.freeze({ ancho: 0.30, alto: 0.22, largo: 0.36, masa: 4
 
 /** Antena secundaria: en la punta de un brazo que sale de la tapa del fondo de Tacuarembó (z = 6,86). */
 const BASE_ANTENA_FONDO = new THREE.Vector3(0.9, 1.2, 7.55);
+/** Pasamanos de la tapa del fondo (los arma crearExterior y se suman a los que se pueden agarrar). */
+const pasamanosTapa = [];
 /** Borde del casco abierto del Nodo y base del faldón que lo une con la Cúpula (ver faldonCupula). */
 const FALDON = { x: 1.398, yBorde: -1.066, yBase: -1.745, plano: 1.25 };
 export const PUNTOS_EXTERIORES = {
@@ -157,6 +159,14 @@ export class Armado {
   tubo(a, b, radio, color, lados = 6, tipo = TIPO.normal) {
     const d = new THREE.Vector3().subVectors(b, a);
     const g = new THREE.CylinderGeometry(radio, radio, d.length(), lados, 1, true);
+    _q.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
+    return this.sumar(g, color, tipo, new THREE.Matrix4().compose(new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5), _q, UNO));
+  }
+
+  /** Cilindro cerrado (con tapas) de `a` a `b`: para piezas que se ven de cerca (no se ve el interior hueco). */
+  cilindro(a, b, radio, color, lados = 12, tipo = TIPO.normal, radioB = radio) {
+    const d = new THREE.Vector3().subVectors(b, a);
+    const g = new THREE.CylinderGeometry(radioB, radio, d.length(), lados, 1, false);
     _q.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
     return this.sumar(g, color, tipo, new THREE.Matrix4().compose(new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5), _q, UNO));
   }
@@ -412,7 +422,7 @@ const enRect = (r, u, v) => [r[0] + (r[2] - r[0]) * u, r[1] + (r[3] - r[1]) * v]
 function crearMaterial(sol, colorSol, atlas, sombra = null) {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
-    defines: sombra ? { CON_SOMBRA: '' } : {},
+    defines: sombra ? (VISOR_AUTONOMO ? { CON_SOMBRA: '', SOMBRA_LIVIANA: '' } : { CON_SOMBRA: '' }) : {},
     uniforms: {
       uSol: { value: sol.clone() }, uSolColor: { value: new THREE.Vector3(colorSol.r, colorSol.g, colorSol.b) }, uTiempo: { value: 0 }, uAtlas: { value: atlas },
       uLuzSol: { value: 1 },      // 1 a pleno sol, 0 en el eclipse (la estación pasa por la sombra de la Tierra)
@@ -1048,6 +1058,77 @@ export function crearExterior(sol, colorSol, sombra = null) {
   a.sumar(new THREE.CylinderGeometry(0.42, 0.42, 0.14, 20).rotateX(Math.PI / 2), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, -12.74));
   a.sumar(new THREE.TorusGeometry(0.42, 0.03, 5, 24), COLOR.amarillo, TIPO.normal, new THREE.Matrix4().makeTranslation(0, 0, -12.81));
   caja(-1.5, -1.5, 6.86, 1.5, 1.5, 6.96);
+  // ---- equipamiento de la tapa del fondo (z = 6,86). Antes era un disco liso con una sola antena.
+  //   - Anillo de acople pasivo (como el CBM de la ISS) con su tapa de cuatro pétalos y bulones: un puerto libre
+  //     para un módulo futuro.
+  //   - Punto de agarre para el brazo robótico, con su blanco de alineación.
+  //   - Paneles de protección contra micrometeoritos (costuras radiales), pasamanos, rastreador estelar, dos
+  //     reflectores, una ventila y un experimento externo con su manta dorada.
+  //   Todo queda fuera de lo que barre el plato de la antena secundaria (cuadrante de arriba a la derecha).
+  {
+    const ZT = 6.86, Vz = (x, y, dz) => V(x, y, ZT + dz);
+    const enCara = new THREE.Matrix4().makeRotationX(Math.PI / 2);                     // cilindros con eje Z
+    const sobre = (x, y, dz) => new THREE.Matrix4().makeTranslation(x, y, ZT + dz).multiply(enCara);
+    // costuras de los paneles: 12 radiales y dos anillos
+    for (let k = 0; k < 12; k++) {
+      const t = k * Math.PI / 6 + Math.PI / 12, c = Math.cos(t), sn = Math.sin(t);
+      a.sumar(new THREE.BoxGeometry(0.025, 1.05, 0.006).rotateZ(t - Math.PI / 2).translate(c * 1.55, sn * 1.55, 0), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, ZT + 0.003));
+    }
+    for (const r of [1.02, 1.55, 2.04]) a.sumar(new THREE.TorusGeometry(r, 0.012, 3, 48), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, ZT + 0.004));
+    // anillo de acople y tapa
+    a.sumar(new THREE.CylinderGeometry(0.98, 0.98, 0.10, 40, 1, true), COLOR.aluminio, TIPO.metal, sobre(0, 0, 0.05));
+    a.sumar(new THREE.TorusGeometry(0.98, 0.035, 6, 40), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, ZT + 0.10));
+    a.sumar(new THREE.CircleGeometry(0.95, 40), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, ZT + 0.07));
+    for (let k = 0; k < 4; k++) {
+      const t = k * Math.PI / 2 + Math.PI / 4;
+      a.sumar(new THREE.CircleGeometry(0.43, 3, -0.6, 1.2).rotateZ(t), COLOR.blanco, TIPO.manta, new THREE.Matrix4().makeTranslation(Math.cos(t) * 0.04, Math.sin(t) * 0.04, ZT + 0.074));   // pétalo
+    }
+    for (let k = 0; k < 16; k++) {
+      const t = k * Math.PI / 8;
+      a.sumar(new THREE.CylinderGeometry(0.022, 0.022, 0.05, 6), COLOR.oscuro, TIPO.metal, sobre(Math.cos(t) * 0.9, Math.sin(t) * 0.9, 0.105));      // bulones motorizados
+    }
+    a.sumar(new THREE.CylinderGeometry(0.08, 0.08, 0.04, 12), COLOR.acero, TIPO.metal, sobre(0, 0, 0.09));                                          // centro de la tapa
+    a.caja(0.16, 0.05, 0.03, COLOR.amarillo, [0, -0.62, ZT + 0.085], [0, 0, 0], TIPO.normal);                                                      // manija de la tapa
+    // punto de agarre del brazo: placa, poste con bola y blanco (cruz negra sobre fondo blanco)
+    const G = [-1.3, -0.55];
+    a.caja(0.36, 0.36, 0.035, COLOR.aluminio, [G[0], G[1], ZT + 0.018], [0, 0, 0], TIPO.metal);
+    a.sumar(new THREE.CylinderGeometry(0.035, 0.045, 0.18, 10), COLOR.acero, TIPO.metal, sobre(G[0], G[1], 0.125));
+    a.sumar(new THREE.SphereGeometry(0.05, 10, 8), COLOR.acero, TIPO.metal, new THREE.Matrix4().makeTranslation(G[0], G[1], ZT + 0.23));
+    a.caja(0.14, 0.14, 0.006, COLOR.blanco, [G[0] + 0.12, G[1] + 0.12, ZT + 0.04], [0, 0, 0], TIPO.normal);
+    a.caja(0.10, 0.012, 0.004, COLOR.oscuro, [G[0] + 0.12, G[1] + 0.12, ZT + 0.044], [0, 0, 0], TIPO.normal);
+    a.caja(0.012, 0.10, 0.004, COLOR.oscuro, [G[0] + 0.12, G[1] + 0.12, ZT + 0.044], [0, 0, 0], TIPO.normal);
+    a.cilindro(Vz(G[0] + 0.12, G[1] + 0.12, 0.04), Vz(G[0] + 0.12, G[1] + 0.12, 0.12), 0.008, COLOR.oscuro, 6, TIPO.metal);                       // poste del blanco
+    // experimento externo con manta dorada (arriba a la izquierda, lejos del plato)
+    a.caja(0.55, 0.40, 0.32, COLOR.dorado, [-1.05, 1.15, ZT + 0.19], [0, 0, 0.12], TIPO.manta);
+    a.caja(0.58, 0.43, 0.03, COLOR.aluminio, [-1.05, 1.15, ZT + 0.015], [0, 0, 0.12], TIPO.metal);
+    a.caja(0.20, 0.14, 0.012, COLOR.vidrio, [-1.05, 1.15, ZT + 0.356], [0, 0, 0.12], TIPO.vidrio);
+    a.caja(0.03, 0.03, 0.02, COLOR.verde, [-0.85, 1.27, ZT + 0.355], [0, 0, 0], TIPO.luz);
+    // rastreador estelar: caja con su parasol cónico
+    a.caja(0.16, 0.16, 0.12, COLOR.blanco, [1.55, -0.9, ZT + 0.06], [0, 0, 0], TIPO.metal);
+    a.sumar(new THREE.CylinderGeometry(0.075, 0.05, 0.16, 12, 1, true), COLOR.oscuro, TIPO.metal, sobre(1.55, -0.9, 0.2));
+    a.sumar(new THREE.CircleGeometry(0.05, 12), COLOR.vidrio, TIPO.vidrio, new THREE.Matrix4().makeTranslation(1.55, -0.9, ZT + 0.125));
+    // dos reflectores y una ventila
+    for (const [x, y] of [[0.0, 1.45], [-1.45, -1.25]]) {
+      a.caja(0.12, 0.08, 0.07, COLOR.blanco, [x, y, ZT + 0.035], [0, 0, 0], TIPO.metal);
+      a.caja(0.09, 0.05, 0.01, COLOR.luz, [x, y, ZT + 0.075], [0, 0, 0], TIPO.luz);
+    }
+    a.sumar(new THREE.CylinderGeometry(0.05, 0.065, 0.08, 10, 1, true), COLOR.acero, TIPO.metal, sobre(0.65, -1.45, 0.04));
+    a.sumar(new THREE.CircleGeometry(0.05, 10), COLOR.oscuro, TIPO.normal, new THREE.Matrix4().makeTranslation(0.65, -1.45, ZT + 0.06));
+    // pasamanos de la tapa (se pueden agarrar): rodean el anillo por la mitad de abajo y la izquierda
+    for (const grados of [150, 205, 245, 290, 335]) {
+      const t0 = THREE.MathUtils.degToRad(grados - 11), t1 = THREE.MathUtils.degToRad(grados + 11), r = 1.3;
+      const p0 = Vz(Math.cos(t0) * r, Math.sin(t0) * r, 0.11), p1 = Vz(Math.cos(t1) * r, Math.sin(t1) * r, 0.11);
+      a.tubo(p0, p1, 0.017, COLOR.amarillo, 8);
+      for (const p of [p0, p1]) {
+        a.tubo(p, V(p.x, p.y, ZT), 0.012, COLOR.oscuro, 5);
+        a.disco(0.022, 0.012, COLOR.oscuro, V(p.x, p.y, ZT + 0.006), V(0, 0, 1), 6);
+      }
+      pasamanosTapa.push([p0, p1]);
+    }
+    caja(-1.62, -1.4, ZT, 1.68, 1.5, ZT + 0.12);                                   // anillo, bulones y equipos bajos
+    caja(-1.36, 0.92, ZT, -0.74, 1.38, ZT + 0.36);                                // experimento
+    caja(-1.36, -0.61, ZT, -1.24, -0.49, ZT + 0.28);                              // poste del agarre
+  }
   caja(-1.2, -1.2, -12.4, 1.2, 1.2, -11.62);
   // motores de maniobra del carguero: bloque con cuatro toberas
   for (const [x, y] of [[1.45, 1.45], [-1.45, 1.45], [1.45, -1.45], [-1.45, -1.45]]) {
@@ -1255,6 +1336,7 @@ export function crearExterior(sol, colorSol, sombra = null) {
 
   // ---- pasamanos (visual y capa de agarre) y puntos de anclaje numerados
   const barandas = [];
+  for (const [p0, p1] of pasamanosTapa.splice(0)) barandas.push({ a: p0, b: p1, nombre: 'Pasamanos_Tapa' });
   for (const [p0, p1] of pasamanos()) {
     a.tubo(p0, p1, 0.017, COLOR.amarillo, 8);
     // dos apoyos hacia el eje de la estación (o hacia la viga), con su pie
@@ -1300,11 +1382,7 @@ export function crearExterior(sol, colorSol, sombra = null) {
     alas.push(ala);
   }
   const paneles = new SolarPanelController(alas, sol);
-  // colisión de las alas en su orientación de trabajo (después solo oscilan unos grados)
-  for (const s of [1, -1]) {
-    const mAla = new THREE.Matrix4().compose(V(0, s * 2.86, -6.8), new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), paneles.objetivo), V(1, s, 1));
-    colisiones.agregarCaja(new THREE.Box3(V(-1.9, 0.6, -0.05), V(1.9, 7.4, 0.05)), mAla);
-  }
+  // la colisión de las alas va aparte (recorrido.js, ColisionesDinamicas): una caja que gira con cada ala
 
   const base = new THREE.Group();                 // acimut de la antena principal, sobre el Nodo
   base.position.set(0, VIGA_Y + 0.10, 2.11);
@@ -1335,8 +1413,10 @@ export function crearExterior(sol, colorSol, sombra = null) {
   mallaTraje.name = 'Traje_EVA';
   return {
     grupo, colisiones, pasamanos: barandas, traje: mallaTraje, paneles, antenas, material, anclajes, atlas: atlas.tex,
-    /** Lo que se mueve y proyecta sombra: si cambia, se vuelve a dibujar el mapa de sombra (js/sombra.js). */
-    moviles: [...paneles.alas, base, platoPrincipal, base2, plato2],
+    /** Lo que se mueve rápido y proyecta sombra (antenas; el brazo y lo que lleva se agregan en recorrido.js). */
+    moviles: [base, platoPrincipal, base2, plato2],
+    /** Las alas: siguiendo al sol se mueven muy despacio y su sombra se rehace como mucho una vez por segundo. */
+    movilesLentos: [...paneles.alas],
     actualizar(dt) {
       material.uniforms.uTiempo.value += dt;
       paneles.actualizar(dt);
@@ -1386,7 +1466,7 @@ export class SolarPanelController {
 
   /** Error de apuntamiento en grados (0 = de frente al sol). */
   get error() {
-    return Math.abs(THREE.MathUtils.radToDeg(this.objetivo - this.angulo));
+    return Math.abs(THREE.MathUtils.radToDeg(Math.atan2(Math.sin(this.objetivo - this.angulo), Math.cos(this.objetivo - this.angulo))));
   }
 
   /** Pide una nueva orientación (radianes sobre el mástil). */
@@ -1436,8 +1516,11 @@ export class SolarPanelController {
     }
     // seguimiento: el objetivo se corre apenas con la órbita
     const meta = this.objetivo + Math.sin(this._tiempo * 0.05) * 0.035;
-    const d = meta - this.angulo;
-    this.angulo += THREE.MathUtils.clamp(d, -this.velocidad * dt, this.velocidad * dt);
+    // por el camino más corto (antes podía dar casi media vuelta) y, si está muy desalineada, a velocidad de
+    // maniobra: cuando el sol salta (al salir de la esclusa se va a la fase de la caminata) tardaba más de un minuto
+    const d = Math.atan2(Math.sin(meta - this.angulo), Math.cos(meta - this.angulo));
+    const v = Math.abs(d) > 0.17 ? THREE.MathUtils.degToRad(6) : this.velocidad;
+    this.angulo += THREE.MathUtils.clamp(d, -v * dt, v * dt);
     this._aplicar();
   }
 
