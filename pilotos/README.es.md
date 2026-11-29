@@ -9,7 +9,7 @@ Están dentro de XR Logística Lab (antes eran el repositorio `quest-xr-pilotos`
 |---|---|---|
 | Atlas Portuario XR | `atlas.html` | Globo en realidad mixta con 30 puertos (5 por región), 8 pasos estratégicos, 12 corredores y vistas 360° de Wikimedia Commons |
 | Motor turbofán | `motor-jet/index.html` | Vista explosionada de un motor de reacción en 5 niveles, colocada sobre la mesa |
-| Autoelevador VR | `autoelevador/index.html` | Entrenamiento de conducción de un autoelevador en un depósito uruguayo: 6 tareas, volante, palancas, espejos y pallets. Modelos en glTF, FBX y Blender en `autoelevador/modelo` y `autoelevador/fuente` |
+| Autoelevador Academy | `autoelevador/index.html` | Simulador educativo de autoelevador: escuela de operación, entrenamiento práctico, operaciones logísticas, seguridad con peatones y evaluación sobre 100 puntos con informe. Modelos en glTF, FBX y Blender en `autoelevador/modelo` y `autoelevador/fuente` ([manual](autoelevador/MANUAL.md)) |
 | Robot de 6 ejes | `robot-6-ejes/index.html` | Brazo industrial a escala real con placa UTEC ITR Norte: articulaciones, poses, demostración y colocación en la mesa (VR, realidad mixta, Android e iPhone). Modelo en glTF, USDZ y Blender en `robot-6-ejes/modelo` y `robot-6-ejes/fuente` |
 | RA de mesa | `ar-mesa/index.html` | Colocación SLAM estilo Medición (retícula, hit-test, ancla, luz estimada y sombras) para el brazo robótico y Atlas XR: Quest passthrough, Android (ARCore), iPhone (Quick Look) y simulador. Especificación y pseudocódigo nativo en `ar-mesa/ESPECIFICACION.md` |
 | Atlas XR (modelo) | `atlas-xr/` | Globo logístico de mesa Ø 45 cm, 9.760 triángulos, 39 nodos con datos y 12 rutas emisivas; glTF, USDZ y Blender, con el script que lo genera |

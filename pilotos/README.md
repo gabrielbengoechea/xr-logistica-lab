@@ -12,7 +12,7 @@ Built with three.js (r186) and WebXR, designed for Meta Quest 2 and prepared for
 |---|---|---|
 | **Port Atlas XR** | [`atlas.html`](atlas.html) | Mixed-reality globe with 30 ports (5 per region), 8 strategic chokepoints, 12 shipping corridors and 360° views from Wikimedia Commons |
 | **Turbofan engine** | [`motor-jet/`](motor-jet/index.html) | Exploded view of a jet engine in 5 levels, placed on a real table |
-| **Forklift VR** | [`autoelevador/`](autoelevador/index.html) | Forklift driving training in a Uruguayan warehouse: 6 tasks, steering wheel, levers, mirrors and pallets ([manual](autoelevador/MANUAL.md)) |
+| **Autoelevador Academy** (forklift) | [`autoelevador/`](autoelevador/index.html) | Educational forklift simulator: operator school, practice drills, warehouse work orders, pedestrian safety and a 100-point assessment with a report ([manual](autoelevador/MANUAL.md), in Spanish) |
 | **6-axis robot** | [`robot-6-ejes/`](robot-6-ejes/index.html) | Full-scale industrial arm with joints, poses, demo mode and tabletop placement (VR, mixed reality, Android and iPhone Quick Look) ([manual](robot-6-ejes/MANUAL.md)) |
 | **Tabletop AR** | [`ar-mesa/`](ar-mesa/index.html) | SLAM-style placement (reticle, hit-test, anchor, light estimation, shadows) for the robot and Atlas XR on Quest passthrough, Android (ARCore) and iPhone ([spec](ar-mesa/ESPECIFICACION.md)) |
 | **Atlas XR model** | [`atlas-xr/`](atlas-xr/) | 45 cm tabletop logistics globe: 9,760 triangles, 39 data nodes, 12 emissive routes; glTF, USDZ and Blender sources with the generator script |

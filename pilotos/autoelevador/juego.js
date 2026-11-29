@@ -1,12 +1,15 @@
-// Autoelevador VR · Uruguay Logística
+// Autoelevador Academy · motor del simulador (XR Logística Lab)
 // Conducción de un autoelevador eléctrico en un centro de distribución, en la computadora, el celular o el Meta Quest.
-// Física simple de vehículo con dirección trasera, mástil de dos etapas con carro y desplazador lateral, pallets que se
-// toman con las horquillas y se apoyan en el piso o en la estantería, slalom con conos y tareas de logística.
+// Física simple de vehículo con dirección trasera, masa de la carga, mástil de dos etapas con carro y desplazador lateral,
+// pallets que se toman con las horquillas y se apoyan en el piso o en la estantería, y conos de slalom.
+// La lógica de módulos, escenarios, seguridad y evaluación vive en src/ (academia.js la conecta con este motor).
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { iniciarAcademia } from './src/academia.js';
+import { EQUIPO } from './src/contenido.js';
 
 /* =====================================================================
    Constantes (metros, segundos). Marco three.js: Y arriba; el autoelevador mira hacia +Z de su raíz.
@@ -21,7 +24,7 @@ const LIFT_SPEED = 0.42, LOWER_SPEED = 0.50;
 const CARR_MAX = 1.55, INNER_MAX = 1.85;  // elevación libre del carro + carrera del mástil interior
 const TILT_FWD = THREE.MathUtils.degToRad(5), TILT_BACK = THREE.MathUtils.degToRad(-8), TILT_SPEED = THREE.MathUtils.degToRad(4);
 const SIDE_MAX = 0.10, SIDE_SPEED = 0.10;
-const FORK_X = 0.19;
+const M_EQUIPO = EQUIPO.masaEquipoKg;
 // Pala de la horquilla en el marco local de cada Fork_* (three): talón, punta, tope y piso de la pala
 const BLADE = { heelZ: 0.08, tipZ: 1.23, top: -0.565, bottom: -0.605, halfW: 0.05 };
 // Pallet EUR en su marco local (three): ancho X 0,80, largo Z 1,20; huecos entre tacos
@@ -30,9 +33,17 @@ const PAL = { hw: 0.40, hl: 0.60, deck: 0.10, top: 0.144, laneMin: 0.0725, laneM
 const RACK = { z: -8.45, depth: 1.10, bays: [-4.185, -1.395, 1.395, 4.185], bay: 2.70, posts: [-5.58, -2.79, 0, 2.79, 5.58],
   levels: [1.512, 3.012], beamH: 0.12, top: 3.95 };
 const ROOM = { hx: 14, hz: 10 };
+// Zonas del piso (marco three): senda peatonal verde junto a la pared oeste y pasillo frente a la estantería
+const SENDA = { x0: -ROOM.hx, x1: -ROOM.hx + 1.5, z0: -ROOM.hz, z1: ROOM.hz };
+const PASILLO = { x0: -5.9, x1: 5.9, z0: -7.9, z1: -4.6 };
 const EYE = new THREE.Vector3(0, 1.80, -0.98);   // ojos del conductor sentado (local de la raíz)
 // Cuerpo del autoelevador (local de la raíz) para choques: chasis + mástil + techo
 const BODY = { x0: -0.62, x1: 0.62, z0: -2.06, z1: 0.62, y1: 2.30 };
+
+/* ---------- eventos del motor (los escucha academia.js) ---------- */
+const oyentes = new Map();
+const on = (ev, fn) => { if (!oyentes.has(ev)) oyentes.set(ev, []); oyentes.get(ev).push(fn); };
+const emit = (ev, d) => { for (const fn of oyentes.get(ev) || []) fn(d); };
 
 /* =====================================================================
    Render, escena y luz
@@ -95,13 +106,13 @@ function moveLocal(o, dx, dy, dz) { const r = rest.get(o); o.position.set(r.p.x 
 
 /* ---------- objetos de juego del depósito ---------- */
 const E = (name) => gEnv.scene.getObjectByName(name);
-const world = { pallets: [], cones: [], zones: {}, slots: [] };
+const world = { pallets: [], cones: [], zones: {}, slots: [], conesOn: true };
 gEnv.scene.traverse((o) => {
   const u = o.userData || {};
   if (u.pallet) world.pallets.push({ node: o, carga: u.carga || null, desc: u.descripcion || 'Pallet vacío', kg: u.masa_kg || 25 });
   if (u.cono) world.cones.push({ node: o, home: o.position.clone(), down: false, t: 0, dir: new THREE.Vector3() });
   if (u.zona) world.zones[u.zona] = o;
-  if (u.ranura) world.slots.push({ node: o, nivel: u.nivel });
+  if (u.ranura) world.slots.push({ node: o, nivel: u.nivel, name: o.name });
 });
 gEnv.scene.updateMatrixWorld(true);
 for (const p of world.pallets) {
@@ -109,8 +120,10 @@ for (const p of world.pallets) {
   const box = new THREE.Box3().setFromObject(p.node);
   p.height = box.max.y - box.min.y;
   p.node.userData.home = p.node.matrixWorld.clone();
+  p.orig = { kg: p.kg, desc: p.desc };
 }
 const spawn = E('Spawn_Forklift');
+const palletByName = (n) => world.pallets.find((p) => p.node.name === n) || null;
 
 /* ---------- espejos: cámaras traseras a textura (render-to-texture) ---------- */
 const mirrorCams = parts.mirrors.map((m, i) => {
@@ -170,14 +183,20 @@ function marker(color) {
   return g;
 }
 const markPick = marker(0x0a84ff), markDrop = marker(0x34c759);
+function animateMarkers(t) {
+  for (const m of [markPick, markDrop]) {
+    m.userData.arrow.position.y = 1.9 + Math.sin(t * 3) * 0.12;
+    m.children[0].material.opacity = 0.55 + 0.3 * Math.sin(t * 4);
+  }
+}
 
 /* ---------- sombra difusa bajo el autoelevador ---------- */
-const blob = (() => {
+(() => {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d'); const gr = g.createRadialGradient(64, 64, 8, 64, 64, 64);
   gr.addColorStop(0, 'rgba(0,0,0,.55)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 3.0), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
-  m.rotation.x = -Math.PI / 2; m.position.set(0, 0.006, -0.75); fk.add(m); return m;
+  m.rotation.x = -Math.PI / 2; m.position.set(0, 0.006, -0.75); fk.add(m);
 })();
 
 /* =====================================================================
@@ -189,19 +208,21 @@ const S = {
   shuttle: 'N', key: false, estop: false, battery: 100,
   accel: 0, brake: 0, lever: { lift: 0, tilt: 0, side: 0 },
   carried: null, hits: 0, spin: 0,
+  aLong: 0, aLat: 0, liftIn: 0, odo: 0, horn: -1e9,
 };
+const ctl = { pausado: false, bloqueado: false, camLibre: false };
 function resetVehicle() {
   spawn.getWorldPosition(S.pos);
   const q = new THREE.Quaternion(); spawn.getWorldQuaternion(q);
   S.yaw = new THREE.Euler().setFromQuaternion(q, 'YXZ').y;
-  Object.assign(S, { v: 0, wheel: 0, steer: 0, carr: 0, inner: 0, tilt: 0, side: 0, shuttle: 'N', key: false, estop: false });
+  Object.assign(S, { v: 0, wheel: 0, steer: 0, carr: 0, inner: 0, tilt: 0, side: 0, shuttle: 'N', key: false, estop: false, aLong: 0, aLat: 0, odo: 0 });
   if (S.carried) dropPallet(true);
   applyPose();
 }
 
 /* ---------- geometría auxiliar (choques en planta + altura) ---------- */
 // OBB en planta: centro (x,z), semiejes (hx,hz), ángulo yaw (rotación sobre Y) y rango de altura
-function obb(cx, cz, hx, hz, yaw, y0, y1) { return { cx, cz, hx, hz, c: Math.cos(yaw), s: Math.sin(yaw), y0, y1 }; }
+function obb(cx, cz, hx, hz, yaw, y0, y1, tipo) { return { cx, cz, hx, hz, c: Math.cos(yaw), s: Math.sin(yaw), y0, y1, tipo }; }
 function obbAxes(o) { return [[o.c, -o.s], [o.s, o.c]]; }   // ejes X y Z locales en el plano XZ del mundo
 function overlap(a, b) {
   if (a.y1 <= b.y0 || b.y1 <= a.y0) return false;
@@ -212,15 +233,23 @@ function overlap(a, b) {
   }
   return true;
 }
+// Distancia aproximada (en planta) de un punto al borde de una OBB; 0 si está adentro
+function distToObb(o, x, z) {
+  const dx = x - o.cx, dz = z - o.cz;
+  const lx = dx * o.c - dz * o.s, lz = dx * o.s + dz * o.c;
+  const ex = Math.max(0, Math.abs(lx) - o.hx), ez = Math.max(0, Math.abs(lz) - o.hz);
+  return Math.hypot(ex, ez);
+}
 // obstáculos fijos: paredes (como franjas), puntales y largueros de la estantería
 const STATIC = [];
-STATIC.push(obb(0, -ROOM.hz - 0.5, ROOM.hx + 1, 0.5, 0, -1, 9), obb(0, ROOM.hz + 0.5, ROOM.hx + 1, 0.5, 0, -1, 9),
-  obb(-ROOM.hx - 0.5, 0, 0.5, ROOM.hz + 1, 0, -1, 9), obb(ROOM.hx + 0.5, 0, 0.5, ROOM.hz + 1, 0, -1, 9));
-for (const x of RACK.posts) STATIC.push(obb(x, RACK.z, 0.06, RACK.depth / 2 + 0.04, 0, 0, RACK.top));
+STATIC.push(obb(0, -ROOM.hz - 0.5, ROOM.hx + 1, 0.5, 0, -1, 9, 'pared'), obb(0, ROOM.hz + 0.5, ROOM.hx + 1, 0.5, 0, -1, 9, 'pared'),
+  obb(-ROOM.hx - 0.5, 0, 0.5, ROOM.hz + 1, 0, -1, 9, 'pared'), obb(ROOM.hx + 0.5, 0, 0.5, ROOM.hz + 1, 0, -1, 9, 'pared'));
+for (const x of RACK.posts) STATIC.push(obb(x, RACK.z, 0.06, RACK.depth / 2 + 0.04, 0, 0, RACK.top, 'estanteria'));
 for (const xc of RACK.bays) for (const lv of RACK.levels) {
-  for (const dz of [-RACK.depth / 2, RACK.depth / 2]) STATIC.push(obb(xc, RACK.z + dz, RACK.bay / 2, 0.03, 0, lv - 0.012 - RACK.beamH, lv - 0.012));
+  for (const dz of [-RACK.depth / 2, RACK.depth / 2]) STATIC.push(obb(xc, RACK.z + dz, RACK.bay / 2, 0.03, 0, lv - 0.012 - RACK.beamH, lv - 0.012, 'estanteria'));
 }
-STATIC.push(obb(-12.4, -6.5, 0.6, 0.4, 0, 0, 0.45));   // pila de pallets vacíos (z = -y de Blender)
+// columnas de la nave (warehouse.py: x = ±13,8; y = -5 y 3 de Blender → z = 5 y -3)
+for (const x of [-ROOM.hx + 0.2, ROOM.hx - 0.2]) for (const z of [5, -3]) STATIC.push(obb(x, z, 0.15, 0.15, 0, 0, 8, 'columna'));
 
 /* ---------- pose del vehículo en la escena ---------- */
 function applyPose() {
@@ -253,11 +282,13 @@ function forkWorld(fork) {
   fork.localToWorld(_v);
   return { c: _v.clone(), y0: _v.y - 0.02, y1: _v.y + 0.02 };
 }
-function shapes() {
-  const s = [];
+function bodyBox() {
   const c = Math.cos(S.yaw), sn = Math.sin(S.yaw);
   const bx = (BODY.x0 + BODY.x1) / 2, bz = (BODY.z0 + BODY.z1) / 2;
-  s.push({ kind: 'cuerpo', o: obb(S.pos.x + bx * c + bz * sn, S.pos.z - bx * sn + bz * c, (BODY.x1 - BODY.x0) / 2, (BODY.z1 - BODY.z0) / 2, S.yaw, 0.05, BODY.y1) });
+  return obb(S.pos.x + bx * c + bz * sn, S.pos.z - bx * sn + bz * c, (BODY.x1 - BODY.x0) / 2, (BODY.z1 - BODY.z0) / 2, S.yaw, 0.05, BODY.y1);
+}
+function shapes() {
+  const s = [{ kind: 'cuerpo', o: bodyBox() }];
   for (const f of [parts.forkL, parts.forkR]) {
     const w = forkWorld(f);
     s.push({ kind: 'horquilla', o: obb(w.c.x, w.c.z, BLADE.halfW, (BLADE.tipZ - BLADE.heelZ) / 2, S.yaw, w.y0, w.y1) });
@@ -286,12 +317,12 @@ function forkInPocket(fork, p) {
   const along = Math.abs(heel.z - tip.z) > 0.5 && Math.abs(heel.x - tip.x) < 0.2;
   const top = Math.max(heel.y, tip.y), bottom = top - 0.04;
   const height = bottom >= -0.02 && top <= PAL.deck + 0.03;
-  return { lane, along, height, top, depth: Math.min(Math.max(-heel.z, -tip.z), PAL.hl) - Math.max(Math.min(-heel.z, -tip.z), -PAL.hl) };
+  return { lane, along, height, top, ax, depth: Math.min(Math.max(-heel.z, -tip.z), PAL.hl) - Math.max(Math.min(-heel.z, -tip.z), -PAL.hl) };
 }
 
 function collides(sh) {
   for (const s of sh) {
-    for (const o of STATIC) if (overlap(s.o, o)) return { what: 'estructura', s };
+    for (const o of STATIC) if (overlap(s.o, o)) return { what: 'estructura', tipo: o.tipo, s };
     for (const p of world.pallets) {
       if (p === S.carried) continue;
       const b = palletBox(p);
@@ -303,19 +334,27 @@ function collides(sh) {
       }
       return { what: 'pallet', s, p };
     }
+    for (const o of extraObstacles) if (overlap(s.o, o)) return { what: 'obstaculo', tipo: o.tipo, s };
   }
   return null;
 }
+const extraObstacles = [];   // obstáculos que agrega un escenario (por ejemplo, peatones se tratan aparte)
 
 /* =====================================================================
    Pallets: tomar y apoyar
    ===================================================================== */
-const _m = new THREE.Matrix4();
 function supportUnder(x, z, bottomY) {
   // apoyo bajo el centro del pallet: piso o nivel de la estantería
   let y = 0;
   if (Math.abs(z - RACK.z) < RACK.depth / 2 + 0.05) {
     for (const xc of RACK.bays) if (Math.abs(x - xc) < RACK.bay / 2 - 0.30) for (const lv of RACK.levels) if (lv <= bottomY + 0.05) y = Math.max(y, lv);
+  }
+  // otro pallet debajo (pila)
+  for (const q of world.pallets) {
+    if (q === S.carried) continue;
+    q.node.getWorldPosition(_w);
+    const topQ = _w.y + q.height;
+    if (Math.abs(_w.x - x) < 0.3 && Math.abs(_w.z - z) < 0.4 && topQ <= bottomY + 0.05 && topQ > y) y = topQ;
   }
   return y;
 }
@@ -330,6 +369,7 @@ function tryPick() {
       parts.carriage.attach(p.node);
       say(`Tomaste: ${p.desc}`);
       haptic(0.3, 60);
+      emit('tomar', { p });
       return;
     }
   }
@@ -344,7 +384,7 @@ function dropPallet(force) {
   if (force) p.node.position.y = sup;
   S.carried = null;
   p.node.updateMatrixWorld(true);
-  checkTask();
+  emit('apoyar', { p, forzado: !!force });
 }
 function updateCarried() {
   const p = S.carried;
@@ -352,138 +392,89 @@ function updateCarried() {
   p.node.updateMatrixWorld(true);
   _v.setFromMatrixPosition(p.node.matrixWorld);
   const sup = supportUnder(_v.x, _v.z, _v.y);
-  if (!p.lifted) { if (_v.y > sup + 0.03) p.lifted = true; return; }   // recién tomado: todavía no despegó
+  if (!p.lifted) { if (_v.y > sup + 0.03) { p.lifted = true; emit('despegar', { p }); } return; }   // recién tomado: todavía no despegó
   if (_v.y <= sup + 0.004) {              // el pallet llegó a su apoyo: queda ahí y las horquillas siguen bajando libres
     p.node.position.y += sup - _v.y;
     dropPallet(false);
     say('Pallet apoyado');
   }
 }
-
-/* =====================================================================
-   Tareas del entrenamiento
-   ===================================================================== */
-const byCargo = (k) => world.pallets.find((p) => p.carga === k && !isOnRack(p));
-function isOnRack(p) { _v.setFromMatrixPosition(p.node.matrixWorld); return _v.y > 1.0; }
-function inZone(p, z) {
-  const zn = world.zones[z]; if (!zn) return false;
-  _v.setFromMatrixPosition(p.node.matrixWorld); _w.setFromMatrixPosition(zn.matrixWorld);
-  return Math.abs(_v.x - _w.x) < 0.95 && Math.abs(_v.z - _w.z) < 1.15 && _v.y < 0.05;
-}
-function onLevel(p, nivel) {
-  _v.setFromMatrixPosition(p.node.matrixWorld);
-  const y = nivel === 'medio' ? RACK.levels[0] : RACK.levels[1];
-  return Math.abs(_v.y - y) < 0.03 && Math.abs(_v.z - RACK.z) < 0.4;
-}
-const TASKS = [
-  { id: 'arranque', titulo: 'Arranque seguro', texto: 'Girá la llave (B o K) y poné el inversor en Adelante (A o F). Revisá que la parada de emergencia esté liberada.',
-    ok: () => S.key && !S.estop && S.shuttle === 'F' },
-  { id: 'slalom', titulo: 'Slalom entre conos', texto: 'Pasá los 5 conos en zigzag, alternando de lado, sin tocarlos. El tiempo corre desde el primer cono.',
-    ok: () => slalom.done },
-  { id: 'retiro', titulo: 'Retiro de lácteos', texto: 'Tomá el pallet de LÁCTEOS (aro azul) por los huecos y dejalo apoyado en la ZONA A (aro verde).',
-    carga: 'lacteos', destino: 'A', ok() { const p = taskPallet(this); return p && p !== S.carried && inZone(p, 'A'); } },
-  { id: 'medio', titulo: 'Estantería · nivel medio', texto: 'Llevá los TAMBORES DE COMBUSTIBLE al nivel medio (1,50 m) de un módulo libre. Subí las horquillas antes de entrar.',
-    carga: 'combustible', nivel: 'medio', ok() { const p = taskPallet(this); return p && p !== S.carried && onLevel(p, 'medio'); } },
-  { id: 'alto', titulo: 'Estantería · nivel alto', texto: 'Ubicá el TRANSFORMADOR en el nivel alto (3,00 m). Inclinación hacia atrás mientras subís, y despacio.',
-    carga: 'transformador', nivel: 'alto', ok() { const p = taskPallet(this); return p && p !== S.carried && onLevel(p, 'alto'); } },
-  { id: 'export', titulo: 'Carne de exportación', texto: 'Llevá la CARNE VACUNA DE EXPORTACIÓN a la ZONA C, junto al portón del muelle.',
-    carga: 'carne', destino: 'C', ok() { const p = taskPallet(this); return p && p !== S.carried && inZone(p, 'C'); } },
-];
-for (const p of world.pallets) { _v.setFromMatrixPosition(p.node.matrixWorld); p.node.userData.inicialEnRack = _v.y > 1.0 || Math.abs(_v.z - RACK.z) < 1; }
-let taskIdx = 0, tStart = performance.now(), tTask = performance.now(), finished = false;
-const slalom = { next: 0, side: 0, errors: 0, done: false, t0: 0 };
-function taskPallet(t) { return world.pallets.find((p) => p.carga === t.carga && !p.node.userData.inicialEnRack); }
-function checkTask() {
-  if (finished) return;
-  const t = TASKS[taskIdx];
-  if (t.ok.call(t)) {
-    const secs = Math.round((performance.now() - tTask) / 1000);
-    say(`✓ ${t.titulo} · ${secs} s`);
-    haptic(0.6, 120);
-    taskIdx++;
-    tTask = performance.now();
-    if (taskIdx >= TASKS.length) { finished = true; taskIdx = TASKS.length - 1; say(`¡Entrenamiento completo! ${fmtTime((performance.now() - tStart) / 1000)} · ${S.hits} choques · ${slalom.errors} conos`); }
-    renderTask();
-  }
-}
-function updateSlalom() {
-  if (slalom.done || TASKS[taskIdx].id !== 'slalom') return;
-  const cones = world.cones;
-  const c = cones[slalom.next];
-  if (!c) return;
-  // el cono se cuenta cuando el eje delantero lo pasa en X; el lado lo da Z
-  const dir = S.pos.x - c.home.x;
-  if (Math.abs(dir) < 0.3 && Math.abs(S.pos.z - c.home.z) < 3.2) {
-    const side = Math.sign(S.pos.z - c.home.z) || 1;
-    if (slalom.next === 0) slalom.t0 = performance.now();
-    if (slalom.side && side === slalom.side) { slalom.errors++; say('Ese cono era por el otro lado'); }
-    slalom.side = side;
-    slalom.next++;
-    if (slalom.next >= cones.length) { slalom.done = true; checkTask(); }
-  }
-}
-function updateMarkers(t) {
-  const task = TASKS[taskIdx];
-  markPick.visible = markDrop.visible = false;
-  if (finished) return;
-  if (task.carga) {
-    const p = taskPallet(task);
-    if (p && p !== S.carried) { markPick.visible = true; p.node.getWorldPosition(markPick.position); }
-    else if (p === S.carried) {
-      markDrop.visible = true;
-      if (task.destino) world.zones[task.destino].getWorldPosition(markDrop.position);
-      else {
-        // primer módulo libre del nivel pedido
-        const lvY = task.nivel === 'medio' ? RACK.levels[0] : RACK.levels[1];
-        const free = world.slots.find((s) => s.nivel === task.nivel && !world.pallets.some((q) => q !== S.carried && q.node.getWorldPosition(_w).distanceTo(s.node.getWorldPosition(_v)) < 0.5));
-        if (free) free.node.getWorldPosition(markDrop.position); else markDrop.position.set(0, lvY, RACK.z);
-      }
-    }
-  } else if (task.id === 'slalom') {
-    const c = world.cones[slalom.next];
-    if (c) { markDrop.visible = true; markDrop.position.copy(c.home); }
-  }
-  for (const m of [markPick, markDrop]) {
-    m.userData.arrow.position.y = 1.9 + Math.sin(t * 3) * 0.12;
-    m.children[0].material.opacity = 0.55 + 0.3 * Math.sin(t * 4);
-  }
+/** La carga se desliza y queda en el piso delante del equipo (sin espectáculo: cae y se detiene). */
+function dropLoadForward() {
+  const p = S.carried; if (!p) return;
+  scene.attach(p.node);
+  const e = new THREE.Euler().setFromQuaternion(p.node.quaternion, 'YXZ');
+  p.node.position.add(_a.set(Math.sin(S.yaw), 0, Math.cos(S.yaw)).multiplyScalar(0.7));
+  p.node.position.y = 0;
+  p.node.rotation.set(0, e.y + 0.25, 0);
+  S.carried = null; p.node.updateMatrixWorld(true);
 }
 
 /* =====================================================================
-   Entrada: teclado, botones táctiles y controles del Quest
+   Entrada: teclado, botones táctiles, mando y controles del Quest
    ===================================================================== */
 const keys = new Set();
+const bloqueaTeclado = (e) => (e.target.closest && (e.target.closest('dialog') || e.target.closest('#menu') || e.target.matches('input, textarea, select'))) || ctl.pausado;
 addEventListener('keydown', (e) => {
-  if (e.target.closest && e.target.closest('dialog')) return;
+  if (bloqueaTeclado(e)) return;
   keys.add(e.code);
+  if (e.repeat) return;
   if (e.code === 'KeyF') setShuttle('F');
   if (e.code === 'KeyR') setShuttle('R');
   if (e.code === 'KeyN') setShuttle('N');
   if (e.code === 'KeyK') toggleKey();
   if (e.code === 'KeyX') toggleEstop();
   if (e.code === 'KeyC') toggleCam();
-  if (e.code === 'KeyG') { S.carried ? dropPallet(true) : tryPick(); }
+  if (e.code === 'KeyH') honk();
+  if (DEBUG && e.code === 'KeyG') { S.carried ? dropPallet(true) : tryPick(); }
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
-const touch = { up: 0, down: 0, left: 0, right: 0, acc: 0, brk: 0 };
+const touch = { up: 0, down: 0, left: 0, right: 0, acc: 0, brk: 0, tb: 0, tf: 0 };
 document.querySelectorAll('#touch [data-t]').forEach((b) => {
   const k = b.dataset.t;
-  const on = (e) => { e.preventDefault(); touch[k] = 1; b.style.background = 'rgba(10,132,255,.35)'; };
-  const off = () => { touch[k] = 0; b.style.background = ''; };
+  const on = (e) => { e.preventDefault(); if (k === 'horn') { honk(); return; } touch[k] = 1; b.classList.add('on'); };
+  const off = () => { if (k in touch) touch[k] = 0; b.classList.remove('on'); };
   b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
 });
+// entrada programática (pruebas automáticas y demostraciones)
+const auto = { accel: 0, brake: 0, steer: 0, lift: 0, tilt: 0, side: 0 };
 
 function setShuttle(s) {
-  if (!S.key) { say('Primero girá la llave'); return; }
-  if (s !== 'N' && Math.abs(S.v) > 0.3 && Math.sign(S.v) !== (s === 'F' ? 1 : -1)) { say('Frená antes de cambiar de sentido'); return; }
+  if (ctl.bloqueado) return;
+  if (!S.key) { say('Primero girá la llave'); emit('sinLlave', {}); return; }
+  if (s !== 'N' && Math.abs(S.v) > 0.3 && Math.sign(S.v) !== (s === 'F' ? 1 : -1)) { say('Frená antes de cambiar de sentido'); emit('inversion', {}); return; }
   S.shuttle = s;
-  document.querySelectorAll('.shuttle button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.s === s)));
-  checkTask();
+  syncUI();
+  emit('estado', {});
 }
-function toggleKey() { S.key = !S.key; if (!S.key) S.shuttle = 'N'; say(S.key ? 'Autoelevador encendido' : 'Autoelevador apagado'); syncUI(); checkTask(); }
-function toggleEstop() { S.estop = !S.estop; if (S.estop) { S.v = 0; } say(S.estop ? 'Parada de emergencia activada' : 'Parada de emergencia liberada'); syncUI(); checkTask(); }
+function toggleKey() { if (ctl.bloqueado) return; S.key = !S.key; if (!S.key) S.shuttle = 'N'; say(S.key ? 'Autoelevador encendido' : 'Autoelevador apagado'); syncUI(); emit('estado', {}); }
+function toggleEstop() { S.estop = !S.estop; if (S.estop) { S.v = 0; } say(S.estop ? 'Parada de emergencia activada' : 'Parada de emergencia liberada'); syncUI(); emit('estado', {}); }
+function honk() { if (!S.key) { say('La bocina necesita la llave encendida'); return; } S.horn = performance.now(); emit('bocina', {}); haptic(0.2, 40); }
+
+/* ---------- mando de consola (Gamepad API, mapeo estándar) fuera de la VR ---------- */
+const pad = { accel: 0, brake: 0, steer: 0, lift: 0, tilt: 0, side: 0, prev: [] };
+function updateGamepad() {
+  if (renderer.xr.isPresenting || !navigator.getGamepads) return;
+  const gp = [...navigator.getGamepads()].find((g) => g && g.mapping === 'standard');
+  if (!gp) { Object.assign(pad, { accel: 0, brake: 0, steer: 0, lift: 0, tilt: 0, side: 0 }); return; }
+  const dz = (v, d = 0.15) => (Math.abs(v) > d ? v : 0);
+  const val = (i) => gp.buttons[i]?.value || 0, pr = (i) => !!gp.buttons[i]?.pressed;
+  pad.accel = val(7); pad.brake = val(6);
+  pad.steer = -dz(gp.axes[0] || 0);
+  pad.lift = -dz(gp.axes[3] || 0, 0.2); pad.side = -dz(gp.axes[2] || 0, 0.3);
+  pad.tilt = (pr(5) ? 1 : 0) - (pr(4) ? 1 : 0);
+  const flank = (i) => pr(i) && !pad.prev[i];
+  if (!ctl.pausado) {
+    if (flank(0)) setShuttle(S.shuttle !== 'N' ? 'N' : lastDir === 'F' ? 'R' : 'F');
+    if (flank(1)) toggleKey();
+    if (flank(2)) toggleEstop();
+    if (flank(3)) honk();
+    if (flank(8)) toggleCam();
+  }
+  pad.prev = gp.buttons.map((b) => b.pressed);
+}
 
 /* ---------- Quest: controles, agarre del volante y las palancas ---------- */
 const rig = new THREE.Group();
@@ -495,9 +486,10 @@ const hands = [0, 1].map((i) => {
   rig.add(grip);
   return { grip, side: null, gp: null, prev: {}, hold: null, holdData: null };
 });
+let hapticsOn = true;
 function haptic(intensity, ms) {
   const s = renderer.xr.getSession();
-  if (!s) return;
+  if (!s || !hapticsOn) return;
   for (const src of s.inputSources) src.gamepad?.hapticActuators?.[0]?.pulse?.(intensity, ms);
 }
 const GRAB = () => [
@@ -509,7 +501,7 @@ const GRAB = () => [
   { id: 'llave', node: parts.key, r: 0.07 },
   { id: 'parada', node: parts.estop, r: 0.08 },
 ];
-const _p = new THREE.Vector3(), _a = new THREE.Vector3(), _n = new THREE.Vector3();
+const _p = new THREE.Vector3(), _a = new THREE.Vector3();
 function wheelAngleOf(handWorld) {
   // ángulo de la mano alrededor del eje de la columna, en el plano del volante
   const inv = parts.wheel.parent.matrixWorld.clone().invert();
@@ -518,7 +510,7 @@ function wheelAngleOf(handWorld) {
   p.applyQuaternion(q);       // marco de reposo del volante: eje en Y
   return Math.atan2(p.x, p.z);
 }
-function updateHands(dt) {
+function updateHands() {
   const session = renderer.xr.getSession();
   if (!session) return;
   const srcs = [...session.inputSources];
@@ -537,10 +529,11 @@ function updateHands(dt) {
     const ax = gp.axes[2] || 0, ay = gp.axes[3] || 0;
     if (h.side === 'left') { xr.steer = Math.abs(ax) > 0.15 ? ax : 0; xr.tilt = Math.abs(ay) > 0.3 ? -ay : 0; }
     else { xr.lift = Math.abs(ay) > 0.2 ? -ay : 0; xr.side = Math.abs(ax) > 0.3 ? -ax : 0; }
-    // botones: A (4) inversor · B (5) llave · X (4 izq) parada · Y (5 izq) recentrar
+    // botones: A (4) inversor · B (5) llave · X (4 izq) parada · Y (5 izq) recentrar · stick derecho presionado (3): bocina
     // A: Adelante → Neutro → Reversa → Neutro → Adelante…
     if (h.side === 'right' && flank(4)) setShuttle(S.shuttle !== 'N' ? 'N' : lastDir === 'F' ? 'R' : 'F');
     if (h.side === 'right' && flank(5)) toggleKey();
+    if (h.side === 'right' && flank(3)) honk();
     if (h.side === 'left' && flank(4)) toggleEstop();
     if (h.side === 'left' && flank(5)) calibrate();
     // grip: agarrar el control más cercano
@@ -594,38 +587,44 @@ function calibrate() {
 function step(dt) {
   // entradas combinadas
   const k = (c) => keys.has(c) ? 1 : 0;
-  let accel = Math.max(k('KeyW'), touch.acc, xr.accel);
-  let brake = Math.max(k('KeyS'), k('Space'), touch.brk, xr.brake);
-  const steerIn = (k('KeyA') + touch.left) - (k('KeyD') + touch.right) + xr.steer * -1;
-  const liftIn = (k('ArrowUp') + touch.up) - (k('ArrowDown') + touch.down) + xr.lift + S.lever.lift;
-  const tiltIn = k('KeyE') - k('KeyQ') + xr.tilt + S.lever.tilt;
-  const sideIn = k('ArrowLeft') - k('ArrowRight') + xr.side + S.lever.side;
-  if (!S.key || S.estop) accel = 0;
+  let accel = Math.max(k('KeyW'), touch.acc, xr.accel, pad.accel, auto.accel);
+  let brake = Math.max(k('KeyS'), k('Space'), touch.brk, xr.brake, pad.brake, auto.brake);
+  const steerIn = (k('KeyA') + touch.left) - (k('KeyD') + touch.right) + xr.steer * -1 + pad.steer + auto.steer;
+  const liftIn = (k('ArrowUp') + touch.up) - (k('ArrowDown') + touch.down) + xr.lift + S.lever.lift + pad.lift + auto.lift;
+  const tiltIn = k('KeyE') - k('KeyQ') + (touch.tf - touch.tb) + xr.tilt + S.lever.tilt + pad.tilt + auto.tilt;
+  const sideIn = k('ArrowLeft') - k('ArrowRight') + xr.side + S.lever.side + pad.side + auto.side;
+  if (!S.key || S.estop || ctl.bloqueado) accel = 0;
+  if (ctl.bloqueado) brake = 1;
   S.accel += (accel - S.accel) * Math.min(1, dt * 10);
   S.brake += (brake - S.brake) * Math.min(1, dt * 10);
 
-  // volante (si no lo agarra la mano)
-  if (!xr.wheelHeld) S.wheel = THREE.MathUtils.clamp(S.wheel + steerIn * 3.2 * dt, -WHEEL_TURNS, WHEEL_TURNS);
+  // volante (si no lo agarra la mano): más rápido a baja velocidad, como un operador que maniobra
+  const steerRate = 3.2 * (1.25 - 0.4 * Math.min(1, Math.abs(S.v) / V_MAX));
+  if (!xr.wheelHeld) S.wheel = THREE.MathUtils.clamp(S.wheel + THREE.MathUtils.clamp(steerIn, -1, 1) * steerRate * dt, -WHEEL_TURNS, WHEEL_TURNS);
   xr.wheelHeld = false;
   S.steer = (S.wheel / WHEEL_TURNS) * STEER_MAX;
 
-  // tracción
+  // tracción con masa: la carga reduce la aceleración y alarga la frenada
+  const mL = S.carried ? S.carried.kg : 0;
+  const fM = M_EQUIPO / (M_EQUIPO + mL);
   const dir = S.shuttle === 'F' ? 1 : S.shuttle === 'R' ? -1 : 0;
   if (dir) lastDir = S.shuttle;
   const vmax = dir > 0 ? V_MAX : V_MAX_R;
   const loadSlow = S.carried ? 0.75 : 1;
   const target = dir * vmax * loadSlow * S.accel;
+  const v0 = S.v;
   const toward = (goal, rate) => { S.v += Math.sign(goal - S.v) * Math.min(Math.abs(goal - S.v), rate * dt); };
   if (S.estop) S.v = 0;
-  else if (S.brake > 0.05) toward(0, BRAKE * S.brake);
+  else if (S.brake > 0.05) toward(0, BRAKE * Math.sqrt(fM) * S.brake);
   else if (dir && S.accel > 0.02) {
-    if (S.v * dir < -0.01) toward(0, BRAKE * 0.6);               // venía en el otro sentido: frena primero
-    else toward(target, Math.abs(target) > Math.abs(S.v) ? ACCEL : ROLL * 2);
+    if (S.v * dir < -0.01) toward(0, BRAKE * 0.6 * Math.sqrt(fM));        // venía en el otro sentido: frena primero
+    else toward(target, Math.abs(target) > Math.abs(S.v) ? ACCEL * fM : ROLL * 2);
   } else toward(0, ROLL);
 
   // hidráulica: primero el carro (elevación libre), después el mástil interior
-  const hyd = S.key && !S.estop;
+  const hyd = S.key && !S.estop && !ctl.bloqueado;
   let carr = S.carr, inner = S.inner, tilt = S.tilt, side = S.side;
+  S.liftIn = hyd ? liftIn : 0;
   if (hyd && Math.abs(liftIn) > 0.05) {
     const dz = THREE.MathUtils.clamp(liftIn, -1, 1) * (liftIn > 0 ? LIFT_SPEED : LOWER_SPEED) * (S.carried && liftIn > 0 ? 0.8 : 1) * dt;
     if (dz > 0) { const a = Math.min(dz, CARR_MAX - carr); carr += a; inner = Math.min(INNER_MAX, inner + dz - a); }
@@ -647,27 +646,38 @@ function step(dt) {
     // primero se intenta conservar solo el movimiento del mástil, después solo el del vehículo
     Object.assign(S, { pos: prev.pos, yaw: prev.yaw }); applyPose();
     if (collides(shapes())) { Object.assign(S, { carr: prev.carr, inner: prev.inner, tilt: prev.tilt, side: prev.side }); applyPose(); }
-    if (Math.abs(S.v) > 0.6) { S.hits++; say(hit.what === 'pallet' ? 'Golpeaste un pallet' : 'Golpe contra la estructura'); haptic(0.9, 160); }
+    const kmh = Math.abs(S.v) * 3.6;
+    if (Math.abs(S.v) > 0.6) {
+      S.hits++;
+      say(hit.what === 'pallet' ? 'Golpeaste un pallet' : hit.tipo === 'estanteria' ? 'Golpe contra la estantería' : 'Golpe contra la estructura');
+      haptic(0.9, 160);
+    }
+    if (Math.abs(S.v) > 0.15) emit('choque', { what: hit.what, tipo: hit.tipo, kind: hit.s.kind, kmh, p: hit.p });
     S.v = 0;
   }
+  // aceleraciones medidas (para la seguridad): longitudinal filtrada y lateral de la curva
+  const aInst = (S.v - v0) / Math.max(dt, 1e-3);
+  S.aLong += (aInst - S.aLong) * Math.min(1, dt * 12);
+  S.aLat = (S.v * S.v * Math.tan(S.steer)) / L;
   S.spin += S.v * dt;
+  S.odo += Math.abs(S.v) * dt;
   // conos: si el cuerpo los toca, se caen
   const body = shapes()[0].o;
   for (const c of world.cones) {
+    if (!world.conesOn) continue;
     if (c.down) { if (c.t < 1) { c.t = Math.min(1, c.t + dt * 2.5); c.node.rotation.set(0, 0, 0); c.node.rotateOnWorldAxis(c.dir, c.t * 1.45); c.node.position.copy(c.home).addScaledVector(_w.set(Math.sin(S.yaw), 0, Math.cos(S.yaw)), c.t * 0.25); } continue; }
     if (overlap(body, obb(c.home.x, c.home.z, 0.17, 0.17, 0, 0, 0.7))) {
       c.down = true; c.t = 0;
       c.dir = new THREE.Vector3(Math.cos(S.yaw), 0, -Math.sin(S.yaw));
-      slalom.errors++; say('¡Tiraste un cono!'); haptic(0.5, 80);
+      say('¡Tiraste un cono!'); haptic(0.5, 80);
+      emit('cono', { c });
     }
   }
   tryPick();
   updateCarried();
-  updateSlalom();
   // batería: baja con la marcha y la hidráulica
   S.battery = Math.max(0, S.battery - (Math.abs(S.v) * 0.004 + (Math.abs(liftIn) > 0.05 ? 0.01 : 0)) * dt);
-  if (TASKS[taskIdx].id === 'arranque') checkTask();
-  else if (TASKS[taskIdx].carga) checkTask();
+  emit('paso', { dt });
 }
 
 /* =====================================================================
@@ -701,11 +711,13 @@ function drawDash() {
   g.fillStyle = b > 0.3 ? '#34c759' : '#ff9f0a'; g.fillRect(356, 144, 122 * b, 26);
   g.fillStyle = '#f2f6fa'; g.font = '700 22px system-ui'; g.fillText(`${Math.round(S.battery)} %`, 400, 158);
   // franja de estado
-  g.fillStyle = S.estop ? '#ff453a' : S.carried ? '#0a84ff' : '#1c2733';
+  const seg = motor.seguridad?.();
+  g.fillStyle = ctl.bloqueado || S.estop ? '#ff453a' : seg?.nivel === 'peligro' ? '#ff453a' : seg?.nivel === 'precaucion' ? '#ff9f0a' : S.carried ? '#0a84ff' : '#1c2733';
   g.fillRect(0, 186, c.width, 38);
   g.fillStyle = '#ffffff'; g.font = '600 22px system-ui'; g.textAlign = 'left';
-  g.fillText(S.estop ? 'PARADA DE EMERGENCIA' : S.carried ? `Carga: ${S.carried.desc}` : (on ? 'Listo · ORIENTAL E25' : 'Apagado · girá la llave'), 16, 206);
-  // bandera chiquita
+  const txt = ctl.bloqueado ? 'OPERACIÓN DETENIDA' : S.estop ? 'PARADA DE EMERGENCIA' : seg?.motivo ? seg.motivo
+    : S.carried ? `Carga: ${S.carried.desc} · ${S.carried.kg} kg` : (on ? 'Listo · ORIENTAL E25' : 'Apagado · girá la llave');
+  g.fillText(txt, 16, 206);
   g.globalAlpha = 1;
   dash.t.needsUpdate = true;
 }
@@ -714,13 +726,13 @@ function drawVisor() {
   g.clearRect(0, 0, c.width, c.height);
   g.fillStyle = 'rgba(12,20,32,.78)';
   roundRect(g, 4, 4, c.width - 8, c.height - 8, 34); g.fill();
-  const t = TASKS[taskIdx];
+  const v = motor.visorTexto ? motor.visorTexto() : { sub: 'AUTOELEVADOR ACADEMY', titulo: 'Conducción libre', texto: '' };
   g.fillStyle = '#7cc4ff'; g.font = '700 30px system-ui'; g.textBaseline = 'top';
-  g.fillText(finished ? 'ENTRENAMIENTO COMPLETO' : `TAREA ${taskIdx + 1} DE ${TASKS.length}`, 36, 26);
-  g.fillStyle = '#fff'; g.font = '700 46px system-ui'; g.fillText(finished ? '¡Muy bien!' : t.titulo, 36, 66);
+  g.fillText(v.sub, 36, 26);
+  g.fillStyle = '#fff'; g.font = '700 46px system-ui'; g.fillText(v.titulo, 36, 66);
+  if (lastMsg && performance.now() - lastMsg.t < 3500) { g.fillStyle = '#ffd60a'; g.font = '700 30px system-ui'; wrap(g, lastMsg.msg, 36, 128, c.width - 72, 34, 2); visor.t.needsUpdate = true; return; }
   g.fillStyle = '#c9d6e3'; g.font = '500 28px system-ui';
-  if (lastMsg && performance.now() - lastMsg.t < 3000) { g.fillStyle = '#ffd60a'; g.font = '700 30px system-ui'; g.fillText(lastMsg.msg, 36, 128); visor.t.needsUpdate = true; return; }
-  wrap(g, finished ? `Tiempo total ${fmtTime((performance.now() - tStart) / 1000)} · ${S.hits} choques · ${slalom.errors} conos` : t.texto, 36, 124, c.width - 72, 34, 2);
+  wrap(g, v.texto || '', 36, 124, c.width - 72, 34, 2);
   visor.t.needsUpdate = true;
 }
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
@@ -734,30 +746,20 @@ function wrap(g, text, x, y, w, lh, max) {
 }
 
 const ui = {
-  step: document.getElementById('tStep'), title: document.getElementById('tTitle'), text: document.getElementById('tText'), prog: document.getElementById('prog'),
-  v: document.getElementById('sV'), h: document.getElementById('sH'), b: document.getElementById('sB'), time: document.getElementById('sTime'),
-  hits: document.getElementById('sHits'), key: document.getElementById('swKey'), estop: document.getElementById('swStop'),
+  v: document.getElementById('sV'), h: document.getElementById('sH'), b: document.getElementById('sB'),
+  key: document.getElementById('swKey'), estop: document.getElementById('swStop'),
 };
-function renderTask() {
-  const t = TASKS[taskIdx];
-  ui.step.textContent = finished ? 'Entrenamiento completo' : `Tarea ${taskIdx + 1} de ${TASKS.length}`;
-  ui.title.textContent = finished ? '¡Muy bien!' : t.titulo;
-  ui.text.textContent = finished ? `Tiempo total ${fmtTime((performance.now() - tStart) / 1000)} · ${S.hits} choques · ${slalom.errors} conos.` : t.texto;
-  ui.prog.innerHTML = TASKS.map((_, i) => `<i class="${i < taskIdx || finished ? 'done' : i === taskIdx ? 'now' : ''}"></i>`).join('');
-}
 function syncUI() {
   ui.key.checked = S.key; ui.estop.checked = S.estop;
   document.querySelectorAll('.shuttle button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.s === S.shuttle)));
 }
-ui.key.addEventListener('change', () => { if (ui.key.checked !== S.key) toggleKey(); });
+ui.key.addEventListener('change', () => { if (ui.key.checked !== S.key) toggleKey(); syncUI(); });
 ui.estop.addEventListener('change', () => { if (ui.estop.checked !== S.estop) toggleEstop(); });
 document.querySelectorAll('.shuttle button').forEach((b) => b.addEventListener('click', () => setShuttle(b.dataset.s)));
 function updatePanel() {
   ui.v.textContent = (Math.abs(S.v) * 3.6).toFixed(1).replace('.', ',');
   ui.h.textContent = forkHeight().toFixed(2).replace('.', ',');
-  ui.b.textContent = Math.round(S.battery);
-  ui.time.textContent = fmtTime((performance.now() - tStart) / 1000);
-  ui.hits.textContent = `${S.hits} choques · ${slalom.errors} conos`;
+  ui.b.textContent = S.carried ? S.carried.kg : '0';
 }
 let toastT = 0;
 function say(msg) {
@@ -773,9 +775,10 @@ const camTarget = new THREE.Vector3();
 function toggleCam() {
   camMode = camMode === 'exterior' ? 'cabina' : 'exterior';
   orbit.enabled = camMode === 'exterior';
-  document.getElementById('btnCam').querySelector('span').textContent = camMode === 'exterior' ? 'Vista de cabina' : 'Vista exterior';
+  document.getElementById('btnCam').querySelector('span').textContent = camMode === 'exterior' ? 'Cabina' : 'Exterior';
   if (camMode === 'cabina') { look.yaw = 0; look.pitch = -0.12; }
 }
+function setCamMode(m) { if (m !== camMode) toggleCam(); }
 const look = { yaw: 0, pitch: -0.12, drag: null };
 canvas.addEventListener('pointerdown', (e) => { if (camMode === 'cabina') look.drag = { x: e.clientX, y: e.clientY, yaw: look.yaw, pitch: look.pitch }; });
 addEventListener('pointerup', () => { look.drag = null; });
@@ -784,7 +787,7 @@ addEventListener('pointermove', (e) => {
   look.yaw = look.drag.yaw - (e.clientX - look.drag.x) * 0.005;
   look.pitch = THREE.MathUtils.clamp(look.drag.pitch - (e.clientY - look.drag.y) * 0.005, -1.2, 0.9);
 });
-function updateDesktopCamera(dt) {
+function updateDesktopCamera() {
   if (camMode === 'cabina') {
     camera.position.copy(EYE); fk.localToWorld(camera.position);
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, S.yaw + Math.PI + look.yaw, 0, 'YXZ'));
@@ -792,12 +795,29 @@ function updateDesktopCamera(dt) {
     camera.fov = 75; camera.updateProjectionMatrix();
   } else {
     camera.fov = 55; camera.updateProjectionMatrix();
+    if (ctl.camLibre) { orbit.update(); return; }   // la Escuela o una demostración manejan el punto de mira
     const target = _a.set(0, 1.1, -0.6); fk.localToWorld(target);
     const delta = target.clone().sub(camTarget);
     camTarget.copy(target); orbit.target.copy(target);
     camera.position.add(delta);    // la cámara acompaña al autoelevador manteniendo el ángulo que eligió el usuario
     orbit.update();
   }
+  dentroDeLaNave(camera.position);
+}
+/** La cámara exterior no sale de la nave (si no, se ven las paredes desde afuera). */
+function dentroDeLaNave(p) {
+  p.x = THREE.MathUtils.clamp(p.x, -ROOM.hx + 0.4, ROOM.hx - 0.4);
+  p.z = THREE.MathUtils.clamp(p.z, -ROOM.hz + 0.4, ROOM.hz - 0.4);
+  p.y = THREE.MathUtils.clamp(p.y, 0.4, 7.4);
+}
+/** Ubica la cámara exterior detrás y arriba del autoelevador (al empezar un escenario). */
+function frameCamera(dist = 7.5, alto = 4.2, lado = 0.6) {
+  setCamMode('exterior');
+  const target = new THREE.Vector3(0, 1.1, -0.6); fk.localToWorld(target);
+  const back = new THREE.Vector3(Math.sin(S.yaw + Math.PI + lado), 0, Math.cos(S.yaw + Math.PI + lado)).multiplyScalar(dist);
+  camera.position.copy(target).add(back).setY(target.y + alto);
+  dentroDeLaNave(camera.position);
+  camTarget.copy(target); orbit.target.copy(target); orbit.update();
 }
 
 /* ---------- espejos ---------- */
@@ -809,10 +829,15 @@ function renderMirrors() {
   const xrOn = renderer.xr.enabled;
   renderer.xr.enabled = false;
   const prevRT = renderer.getRenderTarget();
+  const visorVis = visorMesh.visible;
   visorMesh.visible = false;
+  // los espejos no se dibujan a sí mismos (evita el «feedback loop» entre la textura y el render target)
+  for (const m of parts.mirrors) m.visible = false;
   renderer.setRenderTarget(rt);
   renderer.render(scene, cam);
   renderer.setRenderTarget(prevRT);
+  for (const m of parts.mirrors) m.visible = true;
+  visorMesh.visible = visorVis;
   renderer.xr.enabled = xrOn;
 }
 
@@ -820,63 +845,131 @@ function renderMirrors() {
    VR
    ===================================================================== */
 const btnVR = document.getElementById('btnVR');
-if (navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false)) {
-  btnVR.hidden = false;
-  btnVR.addEventListener('click', async () => {
-    const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
-    await renderer.xr.setSession(s);
-  });
+const vrSupported = !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-vr').catch(() => false));
+async function enterVR() {
+  const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+  await renderer.xr.setSession(s);
 }
+if (vrSupported) { btnVR.hidden = false; btnVR.addEventListener('click', enterVR); }
 renderer.xr.addEventListener('sessionstart', () => {
   rig.add(camera);  // la cámara XR vive dentro del rig, sentado en el autoelevador
   camera.position.set(0, 0, 0); camera.quaternion.identity();
   visorMesh.visible = true;
   setTimeout(calibrate, 400);
   document.body.classList.add('xr');
+  emit('xr', { on: true });
 });
 renderer.xr.addEventListener('sessionend', () => {
   scene.add(camera);
   visorMesh.visible = false;
   camera.position.set(-6, 5, 10);
   document.body.classList.remove('xr');
+  emit('xr', { on: false });
 });
 
 /* =====================================================================
-   Botones de la interfaz y arranque
+   API del motor para academia.js
    ===================================================================== */
-document.getElementById('btnCam').addEventListener('click', toggleCam);
-document.getElementById('btnManual').addEventListener('click', () => document.getElementById('manual').showModal());
-document.getElementById('btnReset').addEventListener('click', () => restart());
-function restart() {
+function restoreWorld() {
   if (S.carried) dropPallet(true);
-  for (const p of world.pallets) { p.node.matrix.copy(p.node.userData.home); p.node.matrix.decompose(p.node.position, p.node.quaternion, p.node.scale); scene.attach(p.node); p.node.matrix.decompose(p.node.position, p.node.quaternion, p.node.scale); }
+  for (const p of world.pallets) {
+    scene.attach(p.node);
+    p.node.matrix.copy(p.node.userData.home); p.node.matrix.decompose(p.node.position, p.node.quaternion, p.node.scale);
+    p.node.updateMatrixWorld(true);
+    p.kg = p.orig.kg; p.desc = p.orig.desc; p.lifted = false;
+  }
   for (const c of world.cones) { c.down = false; c.t = 0; c.node.position.copy(c.home); c.node.rotation.set(0, 0, 0); }
-  Object.assign(slalom, { next: 0, side: 0, errors: 0, done: false });
-  S.hits = 0; S.battery = 100; taskIdx = 0; finished = false; tStart = tTask = performance.now();
-  resetVehicle(); renderTask(); syncUI();
-  say('Entrenamiento reiniciado');
+  extraObstacles.length = 0;
+  S.hits = 0; S.battery = 100;
 }
+function setConesVisible(on) { world.conesOn = on; for (const c of world.cones) c.node.visible = on; }
+/** Pone las horquillas con el tope de las palas a la altura h (m) sobre el piso. */
+function setForkHeight(h) {
+  S.carr = 0; S.inner = 0; applyPose();
+  const h0 = (() => { _v.set(0, BLADE.top, BLADE.heelZ); parts.forkL.localToWorld(_v); return _v.y; })();
+  const d = Math.max(0, Math.min(CARR_MAX + INNER_MAX, h - h0));
+  S.carr = Math.min(CARR_MAX, d); S.inner = d - S.carr; applyPose();
+}
+/** Distancia (en el marco de la raíz) desde el eje delantero hasta la punta y el talón de las horquillas. */
+function forkReach() {
+  const tip = parts.forkL.localToWorld(new THREE.Vector3(0, BLADE.top, BLADE.tipZ)); fk.worldToLocal(tip);
+  const heel = parts.forkL.localToWorld(new THREE.Vector3(0, BLADE.top, BLADE.heelZ)); fk.worldToLocal(heel);
+  return { tip: tip.z, heel: heel.z };
+}
+/** Coloca el autoelevador frente al lado de entrada de un pallet (el que mira hacia +Z del mundo). */
+function placeInFront(p, distancia = 1, lateral = 0, angulo = 0) {
+  p.node.updateMatrixWorld(true);
+  const P = new THREE.Vector3().setFromMatrixPosition(p.node.matrixWorld);
+  const n = new THREE.Vector3(0, 0, 1).transformDirection(p.node.matrixWorld).setY(0).normalize();
+  if (n.z < 0) n.negate();
+  const t = new THREE.Vector3(n.z, 0, -n.x);
+  S.v = 0; S.wheel = 0; S.steer = 0; S.side = 0; S.tilt = 0;
+  applyPose();
+  const reach = forkReach();
+  const yaw = Math.atan2(-n.x, -n.z) + angulo;
+  const tipCenter = P.clone().addScaledVector(n, PAL.hl + distancia).addScaledVector(t, lateral);
+  const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  S.yaw = yaw;
+  S.pos.copy(tipCenter).addScaledVector(fwd, -reach.tip).setY(0);
+  applyPose();
+}
+function palletBaseY(p) { p.node.updateMatrixWorld(true); return new THREE.Vector3().setFromMatrixPosition(p.node.matrixWorld).y; }
+/** Deja el pallet tomado con las horquillas, a altura de traslado (para empezar un ejercicio con carga). */
+function startCarrying(p, { pos, yaw, altura = 0.15 } = {}) {
+  placeInFront(p, -1.1);
+  setForkHeight(palletBaseY(p) + 0.105);
+  S.carried = p; p.lifted = true;
+  parts.carriage.attach(p.node);
+  setForkHeight(palletBaseY(p) + 0.105 + altura);
+  if (pos) { S.pos.set(pos[0], 0, pos[1]); S.yaw = yaw ?? S.yaw; applyPose(); }
+  p.node.updateMatrixWorld(true);
+}
+function placePallet(p, x, z, y = 0, yaw = 0) {
+  scene.attach(p.node);
+  p.node.position.set(x, y, z); p.node.rotation.set(0, yaw, 0); p.node.updateMatrixWorld(true);
+}
+function vehicleState() {
+  return { key: S.key, estop: S.estop, shuttle: S.shuttle, v: S.v };
+}
+
+const motor = {
+  THREE, scene, camera, renderer, orbit, fk, parts, world, S, ctl, RACK, PAL, ROOM, SENDA, PASILLO, BLADE, L,
+  on, emit, say, haptic, setShuttle, toggleKey, toggleEstop, honk, toggleCam, setCamMode, frameCamera, calibrate,
+  applyPose, resetVehicle, restoreWorld, setConesVisible, setForkHeight, placeInFront, startCarrying, placePallet, palletBaseY,
+  forkInPocket, forkHeight, palletBox, bodyBox, distToObb, supportUnder, dropPallet, dropLoadForward, palletByName, collides, shapes, obb, overlap,
+  markPick, markDrop, auto, syncUI, fmtTime, vehicleState, extraObstacles,
+  get camMode() { return camMode; }, get xrPresenting() { return renderer.xr.isPresenting; }, vrSupported, enterVR,
+  setHaptics(on) { hapticsOn = on; },
+  visorTexto: null, seguridad: null,
+};
+
+/* =====================================================================
+   Arranque
+   ===================================================================== */
 // los pallets pasan a ser hijos directos de la escena (se pueden reubicar libremente)
 for (const p of world.pallets) scene.attach(p.node);
 resetVehicle();
 camera.position.copy(S.pos).add(new THREE.Vector3(-5.5, 4.2, 6.5));
 camTarget.copy(S.pos); orbit.target.copy(S.pos); orbit.update();
-renderTask(); syncUI();
-if (!localStorage.getItem('ae-manual-visto')) { document.getElementById('manual').showModal(); try { localStorage.setItem('ae-manual-visto', '1'); } catch {} }
+syncUI();
+const academia = iniciarAcademia(motor);
 
-const clock = new THREE.Clock();
+const clock = new THREE.Timer();
 let uiTick = 0;
-renderer.setAnimationLoop((t, frame) => {
+renderer.setAnimationLoop((t) => {
+  clock.update(t);
   const dt = Math.min(clock.getDelta(), 1 / 20);
-  updateHands(dt);
-  step(dt);
-  updateMarkers(t / 1000);
+  updateHands();
+  updateGamepad();
+  if (!ctl.pausado) step(dt);
+  academia.cuadro(dt, t / 1000);
+  animateMarkers(t / 1000);
   uiTick += dt;
   if (uiTick > 0.2) { uiTick = 0; drawDash(); if (renderer.xr.isPresenting) drawVisor(); else updatePanel(); }
   renderMirrors();
   if (renderer.xr.isPresenting) visorMesh.visible = true;
-  else updateDesktopCamera(dt);
+  else updateDesktopCamera();
   renderer.render(scene, camera);
 });
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
-if (DEBUG) Object.assign(window, { __ae: { renderer, renderOnce() { renderMirrors(); updateDesktopCamera(0); renderer.render(scene, camera); }, pause() { renderer.setAnimationLoop(null); }, drawDash, toggleCam, S, parts, world, step, applyPose, shapes, collides, tryPick, dropPallet, forkInPocket, TASKS, setShuttle, toggleKey, scene, camera, fk, restart, slalom, get taskIdx() { return taskIdx; }, set taskIdx(v) { taskIdx = v; renderTask(); } } });
+if (DEBUG) Object.assign(window, { __ae: { ...motor, academia, renderOnce() { renderMirrors(); updateDesktopCamera(); renderer.render(scene, camera); }, pause() { renderer.setAnimationLoop(null); }, drawDash, step, tryPick, get taskIdx() { return academia.pasoIdx; } } });

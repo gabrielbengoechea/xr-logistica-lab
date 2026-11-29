@@ -93,8 +93,8 @@ export const GRUPOS: GrupoSimuladores[] = [
     simuladores: [
       {
         id: 'autoelevador',
-        nombre: 'Autoelevador',
-        descripcion: 'Manejá un autoelevador en un depósito: slalom, pallets, estanterías a 1,50 y 3 m y despacho al muelle.',
+        nombre: 'Autoelevador Academy',
+        descripcion: 'Aprendé a operar un autoelevador: componentes y estabilidad, ejercicios con pallets, órdenes de depósito, peatones y evaluación sobre 100 puntos.',
         url: `${PILOTOS}/autoelevador/`,
         area: 'deposito',
         dispositivos: ['quest', 'compu', 'celular'],
