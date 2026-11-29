@@ -13,6 +13,10 @@ import * as THREE from 'three';
 
 /** Capa de three.js de lo que proyecta sombra en el exterior. */
 export const CAPA_SOMBRA = 6;
+const _cero = new THREE.Vector3();
+
+/** ¿Corre en un visor autónomo (Quest y similares)? Ahí la sombra se muestrea con una sola lectura. */
+export const VISOR_AUTONOMO = typeof navigator !== 'undefined' && /OculusBrowser|Quest|Pico|Wolvic/i.test(navigator.userAgent || '');
 
 export class SombraSolar {
   /**
@@ -62,30 +66,46 @@ export class SombraSolar {
   }
 
   /**
-   * Firma de lo que se mueve: si cambia, hay que volver a dibujar. Se le pasan los objetos móviles; se suman sus
-   * matrices de mundo y la dirección del sol.
+   * Firma de lo que se mueve: si cambia, hay que volver a dibujar. Es un número entero hecho con valores
+   * redondeados: el sol cada 0,25° y cada objeto móvil cada 1 cm y cada ~0,6°. Así un ala que sigue al sol con
+   * un movimiento imperceptible no obliga a redibujar en cada cuadro: el mapa se rehace solo cuando el cambio se
+   * llegaría a ver. (Antes se redibujaba 5 veces por segundo sin parar: eran los tirones del exterior.)
    */
   static firma(sol, moviles) {
-    let f = sol.x * 13.1 + sol.y * 7.7 + sol.z * 3.3;
+    const q = (v, paso) => Math.round(v / paso);
+    let f = q(sol.x, 0.0044) * 73856093 ^ q(sol.y, 0.0044) * 19349663 ^ q(sol.z, 0.0044) * 83492791;
+    let k = 1;
     for (const o of moviles) {
+      k++;
       if (!o || !o.visible) continue;
       const e = o.matrixWorld.elements;
-      f += e[0] * 1.3 + e[2] * 2.1 + e[5] * 0.7 + e[8] * 1.7 + e[12] * 0.91 + e[13] * 1.13 + e[14] * 0.57;
+      const h = (q(e[0], 0.01) * 31 + q(e[2], 0.01) * 37 + q(e[5], 0.01) * 41 + q(e[8], 0.01) * 43 + q(e[9], 0.01) * 47
+        + q(e[12], 0.01) * 53 + q(e[13], 0.01) * 59 + q(e[14], 0.01) * 61) | 0;
+      f = (f ^ Math.imul(h, 2654435761 + k * 2)) | 0;
     }
     return f;
   }
 
   /**
-   * Vuelve a dibujar el mapa si cambió algo (como mucho `hz` veces por segundo).
+   * Vuelve a dibujar el mapa si cambió algo. Lo rápido (el brazo, lo que lleva) como mucho `hz` veces por
+   * segundo; el sol y lo lento (las alas mientras se orientan, las antenas) como mucho una vez por segundo: una
+   * sombra que se corre medio grado cada un segundo no se nota, y cada redibujo es un pase entero de la estación.
    * @param {number} dt @param {THREE.Vector3} sol  Hacia el sol (unitario). @param {THREE.Object3D[]} moviles
+   * @param {THREE.Object3D[]} [lentos]
    * @returns {boolean} true si dibujó.
    */
-  actualizar(dt, sol, moviles) {
+  actualizar(dt, sol, moviles, lentos = []) {
     this._reloj += dt;
-    const firma = SombraSolar.firma(sol, moviles);
-    if (Math.abs(firma - this._firma) < 1e-5 || this._reloj < this.intervalo) return false;
-    this._firma = firma;
+    this._relojLento = (this._relojLento ?? Infinity) + dt;
+    const rapida = SombraSolar.firma(_cero, moviles);
+    const lenta = SombraSolar.firma(sol, lentos);
+    const cambioRapido = rapida !== this._firma && this._reloj >= this.intervalo;
+    const cambioLento = lenta !== this._firmaLenta && this._relojLento >= 1;
+    if (!cambioRapido && !cambioLento) return false;
+    this._firma = rapida;
+    this._firmaLenta = lenta;
     this._reloj = 0;
+    this._relojLento = 0;
     this.dibujar(sol);
     return true;
   }
@@ -156,12 +176,17 @@ export const GLSL_SOMBRA = `
     if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
     float z = s.z - 0.0006;
     float t = uSombraTexel * 1.5;
+  #ifdef SOMBRA_LIVIANA
+    // visor autónomo: una sola muestra (el filtrado del hardware ya promedia 2 × 2): 5 veces menos lecturas
+    return texture(uSombraMapa, vec3(s.xy, z));
+  #else
     float suma = texture(uSombraMapa, vec3(s.xy, z)) * 2.0;
     suma += texture(uSombraMapa, vec3(s.xy + vec2(t, t * 0.4), z));
     suma += texture(uSombraMapa, vec3(s.xy + vec2(-t * 0.4, t), z));
     suma += texture(uSombraMapa, vec3(s.xy + vec2(-t, -t * 0.4), z));
     suma += texture(uSombraMapa, vec3(s.xy + vec2(t * 0.4, -t), z));
     return suma / 6.0;
+  #endif
   }
 `;
 

@@ -132,6 +132,9 @@ async () => {
   // los avisos siguen a la mirada (js/avisos.js) y las pruebas teletransportan la cabeza cada 0,1 s: el aviso
   // se correría con cada salto. Acá se mide la luz del exterior, así que se lo apaga.
   A.aviso.tiempo = 0; A.scene.getObjectByName('Aviso').visible = false;
+  // El cable de seguridad es una cuerda con física (js/cuerda.js): se balancea con cada salto de la cabeza y su
+  // gancho, de pocos píxeles, va y viene. Eso es movimiento, no luz (la cuerda se prueba en fisica.py): se oculta.
+  const cable = A.scene.getObjectByName('Cable_Seguridad'); if (cable) cable.visible = false;
   // Las alas arrancan desalineadas 51° y maniobran ~23 s a 2,2°/s (js/exterior.js). Durante la maniobra, el marco
   // del ala (una línea clara más fina que un píxel a esta resolución) barre los píxeles: oscuro → claro → oscuro,
   // que esta medida no distingue de un parpadeo (Sprint 03). Se mide el régimen normal: maniobra terminada, con el

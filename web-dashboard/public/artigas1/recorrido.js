@@ -25,7 +25,8 @@ import { Locomocion0G } from './js/locomocion.js';
 import { Manos, POSES } from './js/manos.js';
 import { crearBiblioteca, crearEntorno } from './js/materiales.js';
 import { cargarTexturasTierra, crearEntornoOrbital, COLOR_SOL, FASE_EVA, SOL, TIERRA } from './js/entorno.js';
-import { SombraSolar, luzDelSol } from './js/sombra.js';
+import { SombraSolar, VISOR_AUTONOMO, luzDelSol } from './js/sombra.js';
+import { ColisionesDinamicas } from './js/colisiones.js';
 import { CinematicaBrazo, ControlBrazo, crearMallaBrazo } from './js/brazo.js';
 import { BULONES, MundoAla, ORDEN_CRUZ } from './js/mision-ala.js';
 import { EstacionRobotica, POSE_PLEGADO } from './js/estacion-robotica.js';
@@ -200,6 +201,10 @@ let realismo = null;
 let sombraSolar = null;
 /** Brazo robótico, misión del ala solar y estación robótica de la Cúpula. */
 let brazo = null, mundoAla = null, robotica = null;
+let dinamicas = null, cajasAla = [], capsulasBrazo = null;
+let sombraConAlas = null;
+const movilesSombra = [], SIN_LENTOS = [];
+const _mAla = new THREE.Matrix4(), _subirAla = new THREE.Matrix4().makeTranslation(0, 4.0, 0);
 /** Lo que pide el operador al brazo en este cuadro (sticks o teclado). */
 const entradaBrazo = { x: 0, y: 0, z: 0, giro: 0 };
 let inspecciones = null;
@@ -624,7 +629,8 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   orbital = crearEntornoOrbital(texTierra);
   scene.add(orbital.grupo);
   portales.agregarDeAfuera(orbital.grupo);
-  sombraSolar = new SombraSolar(renderer, scene);
+  // en el visor autónomo el mapa es de 1024 (cada redibujo cuesta la cuarta parte); en la PC, 2048
+  sombraSolar = new SombraSolar(renderer, scene, { tam: VISOR_AUTONOMO ? 1024 : 2048, hz: 5 });
   exterior = crearExterior(SOL, COLOR_SOL, sombraSolar.uniforms);
   scene.add(exterior.grupo);
   sombraSolar.proyectar(exterior.grupo);
@@ -633,8 +639,21 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
   for (const p of exterior.pasamanos) estacion.barandas.segmentos.push(p);
 
   sistemasActivos.push(estacion.colisiones, ...estacion.escotillas.map((e) => e.colision), exterior.colisiones);
+  // lo que se mueve en el exterior (el brazo robótico y las alas que giran): cápsulas y cajas que se actualizan
+  // cada cuadro. El cuerpo y las manos chocan con ellas; los objetos sueltos no (la unidad que lleva el brazo
+  // va pegada a su efector)
+  dinamicas = new ColisionesDinamicas();
+  cajasAla = exterior.paneles.alas.map(() => dinamicas.caja(new THREE.Vector3(1.9, 3.4, 0.05)));
+  sistemasActivos.push(dinamicas);
+  const colisionadoresFijos = function* () { for (const s of colisionadores()) if (s !== dinamicas) yield s; };
   loco = new Locomocion0G({ rig, cabeza: camera, colisionadores, estructura: estacion.colisiones, barandas: estacion.barandas });
-  flotantes = new SistemaFlotantes({ colisionadores, pasillos: PASILLOS });
+  flotantes = new SistemaFlotantes({ colisionadores: colisionadoresFijos, pasillos: PASILLOS });
+  // mano física: las manos (y los codos) se frenan contra todo lo que frena al cuerpo
+  manos.colisionar = (centro, radio) => {
+    let toco = false;
+    for (const s of colisionadores()) if (s.resolverEsfera(centro, radio)) toco = true;
+    return toco;
+  };
 
   // ---- objetos sueltos del kit: las herramientas se reemplazan por las que tienen punto de agarre
   const ponerHerramienta = (tipo, posicion, giroY = 0) => {
@@ -835,8 +854,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
       for (const p of puntos) {
         que = tocaAla(p, exterior.paneles);
         if (que) break;
-        // la caja fija de las alas (para el astronauta) no cuenta: el ala se mide arriba con su ángulo real
-        if (c.puntoMasCercano(p, 0.1, punto) !== Infinity && !(Math.abs(punto.y) > 3.4 && Math.hypot(punto.x, punto.z + 6.8) < 2.0)) { que = punto.y > 2.3 && Math.abs(punto.z + 6.7) < 0.3 ? 'mástil del ala' : punto.y > 2.2 ? 'viga y equipos' : 'casco'; break; }
+        if (c.puntoMasCercano(p, 0.1, punto) !== Infinity) { que = punto.y > 2.3 && Math.abs(punto.z + 6.7) < 0.3 ? 'mástil del ala' : punto.y > 2.2 ? 'viga y equipos' : 'casco'; break; }
         const t = THREE.MathUtils.clamp(p.y - 2.32, 0, 1.6) / 1.6;
         cercaSeg.lerpVectors(antenaFija[0], antenaFija[1], t);
         if (Math.hypot(p.x - cercaSeg.x, p.z - cercaSeg.z) < 0.1 && p.y < 3.95) { que = 'antena'; break; }
@@ -853,6 +871,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
     sombraSolar.proyectar(malla.raiz);
     exterior.moviles.push(...malla.moviles);
     brazo = { control, malla };
+    capsulasBrazo = [dinamicas.capsula(0.13), dinamicas.capsula(0.07), dinamicas.capsula(0.062), dinamicas.capsula(0.07)];
     let choquesVistos = 0;
     mundoAla = new MundoAla({
       grupo: exterior.grupo, material: exterior.material, flotantes, malla, control, paneles: exterior.paneles,
@@ -1084,6 +1103,7 @@ Promise.all([loader.loadAsync('./estacion.glb'), cargarTexturasTierra(manager, a
 
   ir(INICIO);
   document.getElementById('cargando').remove();
+  precompilarSombreadores();
   // para las pruebas automáticas y para depurar desde la consola
   // B24: el acceso de depuración (pruebas automáticas y consola) solo en un servidor local o con ?depurar.
   // Con ?depurar fuera de local, la telemetría se apaga: lo que se haga desde la consola no llega al panel docente.
@@ -1484,6 +1504,27 @@ const cuerpo = [
 ];
 const reloj = new THREE.Clock();
 let relojTerminales = 0;
+/**
+ * Compila de antemano todos los sombreadores (también los de lo que está oculto: el exterior, el traje, los
+ * carteles). Sin esto, cada material se compila la primera vez que aparece en pantalla, y en el Quest eso es un
+ * tirón de decenas o cientos de milisegundos: justo al salir por la esclusa o al mirar la estación robótica.
+ * Con KHR_parallel_shader_compile se hace en segundo plano, sin trabar la carga.
+ */
+function precompilarSombreadores() {
+  if (!renderer.compileAsync) return;
+  const ocultos = [];
+  scene.traverse((o) => { if (!o.visible) { ocultos.push(o); o.visible = true; } });
+  const restaurar = () => { for (const o of ocultos) o.visible = false; };
+  try {
+    // compileAsync recorre la escena en el momento (lo que tarda es la compilación, en segundo plano): la
+    // visibilidad se devuelve enseguida. No hay que volver a restaurarla al terminar: para entonces el juego ya
+    // pudo mostrar algo (el panel de sesión) y quedaría oculto.
+    renderer.compileAsync(scene, camera).catch(() => {});
+  } finally {
+    restaurar();
+  }
+}
+
 /** Un cuadro del juego. Las pruebas lo llaman con un `dt` fijo y sin dibujar (window.artigas1.avanzar). */
 function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
   const dtReal = dtFijo ?? reloj.getDelta();
@@ -1523,6 +1564,7 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
     loco.p.velocidadEmpuje = 1.5 * ajustes.velocidad;
     loco.p.friccionLibre = ajustes.frenoAsistido && empuje.lengthSq() < 1e-6 ? 0.9 : 0.04;
     if (transicion.activa) { empuje.set(0, 0, 0); frenando = true; }
+    dinamicas.activo = exterior.colisiones.activo;
     loco.actualizar(dt, todasLasManos, empuje, frenando);
     induccion.actualizar({ agarrado: todasLasManos.some((m) => m.agarre), velocidad: loco.velocidad.length(), frenando, mapaEnLaMano: mapa.abierto && (mapa.modo === 'mano' || !enVisor) });
     if (sesionPendiente) { sesionPendiente = false; mostrarPanelSesion(); }
@@ -1572,6 +1614,12 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
       brazo.control.actualizar(dt, quiere);
       if (robotica.alChocar) robotica.alChocar();
       brazo.malla.aplicar(brazo.control.q);
+      // cuerpo del brazo para el astronauta: torreta, primer tramo, segundo tramo y muñeca con el efector
+      const P = brazo.control.pose, [cBase, c1, c2, c3] = capsulasBrazo;
+      cBase.a.copy(SITIO_ALA.base); cBase.b.copy(P.hombro);
+      c1.a.copy(P.hombro); c1.b.copy(P.codo);
+      c2.a.copy(P.codo); c2.b.copy(P.muneca);
+      c3.a.copy(P.muneca); c3.b.lerpVectors(P.muneca, P.punta, 0.8);
       mundoAla.actualizar(dt);
       robotica.actualizar(dt, cabeza);
     }
@@ -1582,7 +1630,15 @@ function cuadro(_tiempo, _xrFrame, dtFijo = null, sinDibujar = false) {
       u.uSol.value.copy(sol);
       u.uLuzSol.value = luzDelSol(ESCLUSA.exterior, sol, TIERRA);
       exterior.paneles.orientar(Math.atan2(sol.x, sol.z));          // las alas siguen al sol
-      sombraSolar.actualizar(dt, sol, exterior.moviles);
+      exterior.paneles.alas.forEach((ala, i) => { ala.updateMatrixWorld(); dinamicas.fijarCaja(cajasAla[i], _mAla.multiplyMatrices(ala.matrixWorld, _subirAla)); });
+      // las alas cuentan como lentas solo siguiendo al sol; maniobrando (o estacionándose) su sombra va rápida
+      const P = exterior.paneles, maniobra = P.estacionando || (!P.bloqueada && P.error > 10);
+      if (maniobra !== sombraConAlas) {
+        sombraConAlas = maniobra;
+        movilesSombra.length = 0;
+        movilesSombra.push(...exterior.moviles, ...(maniobra ? exterior.movilesLentos : []));
+      }
+      sombraSolar.actualizar(dt, sol, movilesSombra, maniobra ? SIN_LENTOS : exterior.movilesLentos);
     }
     if (depuracionExtra.alCuadroOrbita) depuracionExtra.alCuadroOrbita(dt);
     telemetria.enVisor = enVisor;

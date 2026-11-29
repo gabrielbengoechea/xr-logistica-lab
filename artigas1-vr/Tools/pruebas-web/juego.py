@@ -785,7 +785,7 @@ async () => {
   ok('exterior: envuelve al interior (los cascos cubren los seis módulos)', cajaX.min.z <= caja.min.z + 0.3 && cajaX.max.z >= caja.max.z - 0.3 && cajaX.max.x > 2 && cajaX.max.y > 2, [cajaX.min, cajaX.max].map((v) => v.toArray().map((x) => +x.toFixed(1))));
   ok('paneles solares: dos alas sobre su mástil', X.paneles.alas.length >= 2, X.paneles.alas.length);
   const err0 = X.paneles.error; for (let i = 0; i < 72 * 30; i++) X.actualizar(1 / 72);
-  ok('paneles solares: giran despacio hasta quedar de frente al sol (2,2°/s)', err0 > 40 && X.paneles.error < 3, [+err0.toFixed(1), +X.paneles.error.toFixed(2)]);
+  ok('paneles solares: giran hasta quedar de frente al sol (maniobra a 6°/s, seguimiento a 2,2°/s, por el camino corto)', err0 > 40 && X.paneles.error < 3, [+err0.toFixed(1), +X.paneles.error.toFixed(2)]);
   const anguloAntes = X.paneles.angulo; for (let i = 0; i < 72 * 20; i++) X.actualizar(1 / 72);
   ok('paneles solares: después siguen al sol con un movimiento mínimo', Math.abs(X.paneles.angulo - anguloAntes) > 1e-4 && Math.abs(X.paneles.angulo - anguloAntes) < 0.08, +(X.paneles.angulo - anguloAntes).toFixed(4));
   const an = X.antenas.antenas; const ac0 = an.map((a) => a.acimut); let seMueve = false, sePara = false;
@@ -1409,6 +1409,33 @@ MISION_ALA_JS = r"""async () => {
 }"""
 
 
+MANOS_FISICAS_JS = r"""async () => {
+  const A = window.artigas1, T = A.THREE, V = (x,y,z) => new T.Vector3(x,y,z);
+  A.renderer.setAnimationLoop(null); A.sesion.bienvenidaVista = true; A.sesion.anonimo();
+  const M = A.manos, cab = () => A.camera.getWorldPosition(V(0,0,0));
+  const llevar = (v) => { A.loco.teletransportar(A.rig.position.clone().add(v.clone().sub(cab()))); A.loco.velocidad.set(0,0,0); };
+  const m = () => M.lista.find((x) => x.virtual) || M.lista[0];
+  const out = {};
+  // la mano de escritorio va 0,42 m adelante: acercándose a la pared de Colonia, se frena antes que el cuerpo
+  llevar(V(0, 0, 0)); for (let i = 0; i < 3; i++) A.avanzar(1/72);
+  A.rig.rotation.y = -Math.PI / 2; A.rig.updateMatrixWorld();
+  out.contacto = false;
+  for (let x = 0; x <= 1.2 && !out.contacto; x += 0.05) { llevar(V(x, 0, 0)); for (let i = 0; i < 2; i++) A.avanzar(1/72); if (m().contacto) out.contacto = true; }
+  const c = A.estacion.colisiones, p = V(0,0,0);
+  out.dibujadaAPared = +c.puntoMasCercano(m().posicion, 0.3, p).toFixed(3);
+  out.realAPared = +c.puntoMasCercano(m().posicionReal, 0.3, p).toFixed(3);
+  A.rig.rotation.y = 0; A.rig.updateMatrixWorld();
+  // afuera: el cuerpo no atraviesa el brazo robótico
+  llevar(V(0.85, 0, 2.11)); for (let i = 0; i < 3; i++) A.avanzar(1/72);
+  A.eva.salir(cab()); for (let i = 0; i < 72*5; i++) A.avanzar(1/72);
+  const P = A.brazo().control.pose;
+  llevar(P.codo.clone()); for (let i = 0; i < 6; i++) A.avanzar(1/72);
+  const ab = P.codo.clone().sub(P.hombro), t = Math.max(0, Math.min(1, cab().sub(P.hombro).dot(ab) / ab.lengthSq()));
+  out.cabezaAlBrazo = +P.hombro.clone().addScaledVector(ab, t).distanceTo(cab()).toFixed(3);
+  return out;
+}"""
+
+
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"),
@@ -1532,7 +1559,7 @@ async def main():
         # misión del ala solar: de punta a punta, con el brazo, la caminata, los bulones y el retorno
         pg7 = await b.new_page(viewport={"width": 320, "height": 180})
         pg7.on("pageerror", lambda e: errs.append(str(e)))
-        await pg7.goto(os.environ.get("URL", "http://localhost:8765/artigas1/"))
+        await pg7.goto(os.environ.get("URL", "http://localhost:8765/artigas1/"), timeout=120000)
         await pg7.wait_for_function("!!window.artigas1", timeout=120000)
         ala = await pg7.evaluate(MISION_ALA_JS)
         await pg7.close()
@@ -1543,6 +1570,16 @@ async def main():
         res["R"].append({"nombre": "Los 15 pasos se completan en orden (bloqueo, brazo, EVA, bulones, conector, verificación, retorno)", "pasa": all(pasos_ala) and ala["resultado"]["completada"], "dato": {"hechos": sum(pasos_ala), "puntaje": ala["resultado"]["puntaje"]}})
         res["R"].append({"nombre": "El error de orden en la cruz queda anotado y el brazo no choca", "pasa": ala["resultado"]["errores"] == 1 and ala["choques"] == 0, "dato": {"errores": ala["resultado"]["errores"], "choques": ala["choques"]}})
         res["R"].append({"nombre": "Al final el ala vuelve a generar", "pasa": ala["potencia"] > 0, "dato": ala["potencia"]})
+        # mano física y brazo sólido
+        pg8 = await b.new_page(viewport={"width": 320, "height": 180})
+        pg8.on("pageerror", lambda e: errs.append(str(e)))
+        await pg8.goto(os.environ.get("URL", "http://localhost:8765/artigas1/"), timeout=120000)
+        await pg8.wait_for_function("!!window.artigas1", timeout=120000)
+        mf = await pg8.evaluate(MANOS_FISICAS_JS)
+        await pg8.close()
+        res["R"].append({"fase": "Mano física y brazo sólido"})
+        res["R"].append({"nombre": "La mano se frena en la pared: la dibujada queda afuera aunque la real esté pegada o adentro", "pasa": mf["contacto"] and mf["dibujadaAPared"] >= 0.035, "dato": mf})
+        res["R"].append({"nombre": "El cuerpo del astronauta no atraviesa el brazo robótico", "pasa": mf["cabezaAlBrazo"] >= 0.26, "dato": mf["cabezaAlBrazo"]})
         mal = total = 0
         for r in res["R"]:
             if "fase" in r:

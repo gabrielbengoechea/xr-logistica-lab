@@ -159,8 +159,10 @@ export class EstacionRobotica {
     this._redibujo += dt;
     if (this._redibujo > 0.25 && cerca) { this._redibujo = 0; this.panel.sucio = true; }
     if (!cerca) return;
+    // las cámaras cuestan un dibujo más de la escena: solo con el control tomado o mirando la consola de cerca
+    if (!this.controlando && cabeza.distanceToSquared(this.panel.malla.position) > 1.6 * 1.6) return;
     this._reloj += dt;
-    if (this._reloj < 1 / 16) return;                      // 16 dibujos por segundo, alternando: 8 cada cámara
+    if (this._reloj < 1 / 12) return;                      // 12 dibujos por segundo, alternando: 6 cada cámara
     this._reloj = 0;
     this._turno ^= 1;
     const cual = this._turno ? 'efector' : 'mastil';

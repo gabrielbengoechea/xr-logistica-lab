@@ -172,7 +172,10 @@ export class ControlBrazo {
       nueva[i] = this.q[i] + this.v[i] * dt;
     }
     // zona de exclusión: antes de moverse, ¿algún tramo quedaría pegado a la estación?
-    const tocaria = this.choque ? this.choque(this._muestras(nueva)) : '';
+    // quieto no hace falta preguntar (ahorra ~20 consultas de colisión por cuadro)
+    let mueve = false;
+    for (let i = 0; i < 5; i++) if (Math.abs(nueva[i] - this.q[i]) > 1e-7) { mueve = true; break; }
+    const tocaria = this.choque && mueve ? this.choque(this._muestras(nueva)) : '';
     if (tocaria) {
       this.v.fill(0);
       this.qMeta = this.q.slice();
@@ -221,43 +224,61 @@ export function crearMallaBrazo(material, base, m = MEDIDAS_BRAZO) {
   raiz.name = 'Brazo_BR1';
   raiz.position.copy(base);
   const malla = (a) => { const o = new THREE.Mesh(a.terminar(), material); o.frustumCulled = false; return o; };
-  // base giratoria (q0): torreta con su aro
+  // Todas las piezas son cilindros cerrados (con tapas): antes eran tubos abiertos y por las articulaciones se veía
+  // el interior hueco. Cada articulación es una carcasa con tapas, bridas y el tramo entra en ella con un cono.
+  // base giratoria (q0): pie fijo, torreta y aro de la junta
   const ab = new Armado();
-  ab.tubo(V(0, 0.0, 0), V(0, m.hombro - 0.06, 0), 0.12, COLOR.blanco, 16, TIPO.metal);
-  ab.sumar(new THREE.TorusGeometry(0.125, 0.012, 5, 24).rotateX(Math.PI / 2), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0.05, 0));
-  ab.caja(0.06, 0.05, 0.03, COLOR.oscuro, [0.0, 0.14, 0.12], [0, 0, 0], TIPO.metal);
+  ab.cilindro(V(0, -0.01, 0), V(0, 0.05, 0), 0.15, COLOR.gris, 20, TIPO.metal);                      // brida de la base
+  ab.cilindro(V(0, 0.05, 0), V(0, m.hombro - 0.1, 0), 0.115, COLOR.blanco, 20, TIPO.metal, 0.1);     // torreta (un poco cónica)
+  ab.sumar(new THREE.TorusGeometry(0.118, 0.012, 6, 24).rotateX(Math.PI / 2), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0.07, 0));
+  ab.cilindro(V(0, m.hombro - 0.1, 0), V(0, m.hombro - 0.07, 0), 0.105, COLOR.oscuro, 20, TIPO.metal);  // junta de giro
+  ab.caja(0.06, 0.05, 0.03, COLOR.oscuro, [0.0, 0.14, 0.115], [0, 0, 0], TIPO.metal);               // conector de la base
+  for (let k = 0; k < 8; k++) { const t = k * Math.PI / 4; ab.cilindro(V(Math.cos(t) * 0.13, 0.05, Math.sin(t) * 0.13), V(Math.cos(t) * 0.13, 0.062, Math.sin(t) * 0.13), 0.009, COLOR.acero, 6, TIPO.metal); }
   raiz.add(malla(ab));
-  // hombro (q1): articulación transversal y primer tramo, hacia +Z local
+  // hombro (q1): carcasa transversal y primer tramo, hacia +Z local
   const hombro = new THREE.Group();
   hombro.position.set(0, m.hombro, 0);
   const a1 = new Armado();
-  a1.tubo(V(-0.11, 0, 0), V(0.11, 0, 0), 0.085, COLOR.gris, 16, TIPO.metal);
-  for (const x of [-0.115, 0.115]) a1.disco(0.088, 0.012, COLOR.oscuro, V(x, 0, 0), V(1, 0, 0), 16, TIPO.metal);
-  a1.tubo(V(0, 0, 0.06), V(0, 0, m.L1 - 0.06), 0.055, COLOR.blanco, 14, TIPO.metal);
-  for (const z of [0.18, m.L1 / 2, m.L1 - 0.18]) a1.sumar(new THREE.TorusGeometry(0.057, 0.006, 4, 18), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, z));
-  a1.caja(0.006, 0.05, 0.42, COLOR.amarillo, [0.056, 0, m.L1 / 2], [0, 0, 0], TIPO.metal);            // franja de identificación
-  a1.tubo(V(0.05, 0.04, 0.1), V(0.05, 0.04, m.L1 - 0.1), 0.008, COLOR.oscuro, 5, TIPO.metal);       // cableado
+  a1.cilindro(V(-0.105, 0, 0), V(0.105, 0, 0), 0.088, COLOR.gris, 20, TIPO.metal);
+  for (const x of [-1, 1]) {
+    a1.cilindro(V(x * 0.105, 0, 0), V(x * 0.125, 0, 0), 0.094, COLOR.oscuro, 20, TIPO.metal);        // tapa con brida
+    a1.cilindro(V(x * 0.125, 0, 0), V(x * 0.135, 0, 0), 0.05, COLOR.acero, 14, TIPO.metal);         // cubo del motor
+  }
+  a1.cilindro(V(0, 0, 0.05), V(0, 0, 0.16), 0.075, COLOR.gris, 16, TIPO.metal, 0.058);               // cono de entrada
+  a1.cilindro(V(0, 0, 0.16), V(0, 0, m.L1 - 0.16), 0.058, COLOR.blanco, 16, TIPO.metal);
+  a1.cilindro(V(0, 0, m.L1 - 0.16), V(0, 0, m.L1 - 0.05), 0.058, COLOR.gris, 16, TIPO.metal, 0.07);
+  for (const z of [0.16, m.L1 / 2, m.L1 - 0.16]) a1.cilindro(V(0, 0, z - 0.008), V(0, 0, z + 0.008), 0.062, COLOR.gris, 16, TIPO.metal);   // bridas
+  a1.caja(0.006, 0.05, 0.42, COLOR.amarillo, [0.059, 0, m.L1 / 2], [0, 0, 0], TIPO.metal);            // franja de identificación
+  a1.cilindro(V(0.05, 0.045, 0.18), V(0.05, 0.045, m.L1 - 0.18), 0.008, COLOR.oscuro, 6, TIPO.metal);  // cableado
   hombro.add(malla(a1));
   raiz.add(hombro);
   // codo (q2) y segundo tramo
   const codo = new THREE.Group();
   codo.position.set(0, 0, m.L1);
   const a2 = new Armado();
-  a2.tubo(V(-0.1, 0, 0), V(0.1, 0, 0), 0.075, COLOR.gris, 16, TIPO.metal);
-  for (const x of [-0.105, 0.105]) a2.disco(0.078, 0.012, COLOR.oscuro, V(x, 0, 0), V(1, 0, 0), 16, TIPO.metal);
-  a2.tubo(V(0, 0, 0.05), V(0, 0, m.L2 - 0.05), 0.05, COLOR.blanco, 14, TIPO.metal);
-  for (const z of [0.16, m.L2 / 2, m.L2 - 0.16]) a2.sumar(new THREE.TorusGeometry(0.052, 0.006, 4, 18), COLOR.gris, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, z));
-  a2.tubo(V(-0.05, 0.035, 0.1), V(-0.05, 0.035, m.L2 - 0.1), 0.008, COLOR.oscuro, 5, TIPO.metal);
+  a2.cilindro(V(-0.095, 0, 0), V(0.095, 0, 0), 0.078, COLOR.gris, 20, TIPO.metal);
+  for (const x of [-1, 1]) {
+    a2.cilindro(V(x * 0.095, 0, 0), V(x * 0.113, 0, 0), 0.084, COLOR.oscuro, 20, TIPO.metal);
+    a2.cilindro(V(x * 0.113, 0, 0), V(x * 0.122, 0, 0), 0.045, COLOR.acero, 14, TIPO.metal);
+  }
+  a2.cilindro(V(0, 0, 0.05), V(0, 0, 0.15), 0.068, COLOR.gris, 16, TIPO.metal, 0.053);
+  a2.cilindro(V(0, 0, 0.15), V(0, 0, m.L2 - 0.12), 0.053, COLOR.blanco, 16, TIPO.metal);
+  a2.cilindro(V(0, 0, m.L2 - 0.12), V(0, 0, m.L2 - 0.04), 0.053, COLOR.gris, 16, TIPO.metal, 0.062);
+  for (const z of [0.15, m.L2 / 2, m.L2 - 0.12]) a2.cilindro(V(0, 0, z - 0.007), V(0, 0, z + 0.007), 0.057, COLOR.gris, 16, TIPO.metal);
+  a2.cilindro(V(-0.05, 0.04, 0.16), V(-0.05, 0.04, m.L2 - 0.14), 0.008, COLOR.oscuro, 6, TIPO.metal);
   // cámara y luz del codo
   a2.caja(0.06, 0.05, 0.08, COLOR.blanco, [0, 0.085, 0.12], [0, 0, 0], TIPO.metal);
+  a2.sumar(new THREE.CircleGeometry(0.014, 10), COLOR.vidrio, TIPO.vidrio, new THREE.Matrix4().makeTranslation(0, 0.085, 0.161));
   codo.add(malla(a2));
   hombro.add(codo);
-  // muñeca (q3): articulación y tramo corto de la herramienta
+  // muñeca (q3): carcasa con tapas y tramo corto de la herramienta
   const muneca = new THREE.Group();
   muneca.position.set(0, 0, m.L2);
   const a3 = new Armado();
-  a3.tubo(V(-0.085, 0, 0), V(0.085, 0, 0), 0.065, COLOR.gris, 14, TIPO.metal);
-  a3.tubo(V(0, 0, 0.04), V(0, 0, m.muneca), 0.06, COLOR.gris, 14, TIPO.metal);
+  a3.cilindro(V(-0.08, 0, 0), V(0.08, 0, 0), 0.066, COLOR.gris, 18, TIPO.metal);
+  for (const x of [-1, 1]) a3.cilindro(V(x * 0.08, 0, 0), V(x * 0.095, 0, 0), 0.07, COLOR.oscuro, 18, TIPO.metal);
+  a3.cilindro(V(0, 0, 0.04), V(0, 0, m.muneca - 0.02), 0.058, COLOR.gris, 16, TIPO.metal);
+  a3.cilindro(V(0, 0, m.muneca - 0.02), V(0, 0, m.muneca), 0.066, COLOR.oscuro, 16, TIPO.metal);      // brida del efector
   a3.caja(0.05, 0.045, 0.07, COLOR.blanco, [0.075, 0, m.muneca * 0.55], [0, 0, 0], TIPO.metal);       // cámara del efector
   a3.sumar(new THREE.CircleGeometry(0.015, 10).rotateY(Math.PI / 2), COLOR.vidrio, TIPO.vidrio, new THREE.Matrix4().makeTranslation(0.101, 0, m.muneca * 0.55));
   muneca.add(malla(a3));
@@ -266,8 +287,9 @@ export function crearMallaBrazo(material, base, m = MEDIDAS_BRAZO) {
   const efector = new THREE.Group();
   efector.position.set(0, 0, m.muneca);
   const a4 = new Armado();
-  a4.tubo(V(0, 0, 0), V(0, 0, m.efector - 0.01), 0.07, COLOR.oscuro, 16, TIPO.metal);
-  a4.sumar(new THREE.TorusGeometry(0.06, 0.008, 4, 18), COLOR.amarillo, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, m.efector - 0.008));
+  a4.cilindro(V(0, 0, 0), V(0, 0, m.efector - 0.01), 0.07, COLOR.oscuro, 18, TIPO.metal);
+  a4.cilindro(V(0, 0, m.efector - 0.012), V(0, 0, m.efector), 0.048, COLOR.acero, 14, TIPO.metal);   // boca del lazo
+  a4.sumar(new THREE.TorusGeometry(0.06, 0.008, 6, 20), COLOR.amarillo, TIPO.metal, new THREE.Matrix4().makeTranslation(0, 0, m.efector - 0.008));
   a4.caja(0.01, 0.03, 0.03, COLOR.amarillo, [0.075, 0, m.efector * 0.5], [0, 0, 0], TIPO.metal);     // marca del rumbo (+X)
   efector.add(malla(a4));
   muneca.add(efector);

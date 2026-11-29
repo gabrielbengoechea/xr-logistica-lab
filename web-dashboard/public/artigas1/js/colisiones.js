@@ -214,3 +214,119 @@ export class SistemaColisiones {
     return hay ? Math.sqrt(mejor) : Infinity;
   }
 }
+
+// ------------------------------------------------------------------------------------------------ dinámicas
+
+const _dA = new THREE.Vector3();
+const _dB = new THREE.Vector3();
+const _dP = new THREE.Vector3();
+const _dL = new THREE.Vector3();
+const _dN = new THREE.Vector3();
+
+/**
+ * Colisiones de lo que se mueve: cápsulas (segmento con radio) y cajas orientadas, que se actualizan cada cuadro
+ * (el brazo robótico, las alas que giran). Tiene la misma interfaz que SistemaColisiones (resolverEsfera,
+ * puntoMasCercano, contactos, normalesContacto, activo), así el cuerpo, las manos y los objetos chocan igual.
+ */
+export class ColisionesDinamicas {
+  constructor() {
+    this.activo = true;
+    /** @type {{a: THREE.Vector3, b: THREE.Vector3, radio: number}[]} */
+    this.capsulas = [];
+    /** @type {{matriz: THREE.Matrix4, inversa: THREE.Matrix4, medio: THREE.Vector3}[]} Medio: medias medidas locales. */
+    this.cajas = [];
+    this.contactos = 0;
+    this.normalesContacto = [];
+    for (let i = 0; i < MAX_CONTACTOS; i++) this.normalesContacto.push(new THREE.Vector3());
+  }
+
+  /** Agrega una cápsula y la devuelve (para moverla después con `a.copy(...)`, `b.copy(...)`). */
+  capsula(radio) {
+    const c = { a: new THREE.Vector3(), b: new THREE.Vector3(), radio };
+    this.capsulas.push(c);
+    return c;
+  }
+
+  /** Agrega una caja orientada de medias medidas `medio`; se ubica con `fijarCaja(c, matriz)`. */
+  caja(medio) {
+    const c = { matriz: new THREE.Matrix4(), inversa: new THREE.Matrix4(), medio: medio.clone() };
+    this.cajas.push(c);
+    return c;
+  }
+
+  fijarCaja(c, matriz) {
+    c.matriz.copy(matriz);
+    c.inversa.copy(matriz).invert();
+  }
+
+  /** Punto más cercano a `p` en la forma `i` (cápsulas primero, después cajas). Lo deja en `out`. */
+  _cercano(i, p, out) {
+    if (i < this.capsulas.length) {
+      const c = this.capsulas[i];
+      _dA.subVectors(c.b, c.a);
+      const l2 = _dA.lengthSq();
+      const t = l2 > 1e-12 ? THREE.MathUtils.clamp(_dP.subVectors(p, c.a).dot(_dA) / l2, 0, 1) : 0;
+      out.copy(c.a).addScaledVector(_dA, t);
+      return c.radio;
+    }
+    const c = this.cajas[i - this.capsulas.length];
+    _dL.copy(p).applyMatrix4(c.inversa);
+    const m = c.medio;
+    const dentro = Math.abs(_dL.x) < m.x && Math.abs(_dL.y) < m.y && Math.abs(_dL.z) < m.z;
+    if (dentro) {
+      // adentro: a la cara más cercana
+      const dx = m.x - Math.abs(_dL.x), dy = m.y - Math.abs(_dL.y), dz = m.z - Math.abs(_dL.z);
+      if (dx <= dy && dx <= dz) _dL.x = Math.sign(_dL.x || 1) * m.x;
+      else if (dy <= dz) _dL.y = Math.sign(_dL.y || 1) * m.y;
+      else _dL.z = Math.sign(_dL.z || 1) * m.z;
+      out.copy(_dL).applyMatrix4(c.matriz);
+      return -1;                                    // marca: el punto estaba adentro
+    }
+    _dL.set(THREE.MathUtils.clamp(_dL.x, -m.x, m.x), THREE.MathUtils.clamp(_dL.y, -m.y, m.y), THREE.MathUtils.clamp(_dL.z, -m.z, m.z));
+    out.copy(_dL).applyMatrix4(c.matriz);
+    return 0;
+  }
+
+  resolverEsfera(centro, radio, iteraciones = 3) {
+    this.contactos = 0;
+    if (!this.activo) return false;
+    const n = this.capsulas.length + this.cajas.length;
+    for (let it = 0; it < iteraciones; it++) {
+      let peor = 0;
+      for (let i = 0; i < n; i++) {
+        const extra = this._cercano(i, centro, _dB);
+        _dP.subVectors(centro, _dB);
+        const d = _dP.length();
+        let pen;
+        if (extra < 0) { pen = radio + d; _dP.negate(); }               // adentro de una caja: hay que salir por la cara
+        else { pen = radio + extra - d; }
+        if (pen <= 1e-5) continue;
+        if (pen > peor) {
+          peor = pen;
+          if (d > 1e-6) _dN.copy(_dP).multiplyScalar(1 / d); else _dN.set(0, 1, 0);
+        }
+      }
+      if (peor <= 1e-5) break;
+      centro.addScaledVector(_dN, peor);
+      if (this.contactos < MAX_CONTACTOS) this.normalesContacto[this.contactos++].copy(_dN);
+    }
+    return this.contactos > 0;
+  }
+
+  puntoMasCercano(p, maxDist, outPunto) {
+    if (!this.activo) return Infinity;
+    let mejor = maxDist, hay = false;
+    const n = this.capsulas.length + this.cajas.length;
+    for (let i = 0; i < n; i++) {
+      const extra = this._cercano(i, p, _dB);
+      const d = extra < 0 ? 0 : Math.max(0, _dB.distanceTo(p) - extra);
+      if (d < mejor) {
+        mejor = d;
+        hay = true;
+        // en la superficie de la forma
+        if (extra > 0) outPunto.copy(p).sub(_dB).setLength(extra).add(_dB); else outPunto.copy(_dB);
+      }
+    }
+    return hay ? mejor : Infinity;
+  }
+}
