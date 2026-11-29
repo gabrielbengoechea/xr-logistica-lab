@@ -59,7 +59,20 @@ PRUEBAS = {
   abrir('libre'); A.S.key = true; A.setShuttle('F'); auto({ steer: 1 }); sim(3); auto({ accel: 0.25, steer: 1 });
   sim(1); const y0 = A.S.yaw, o0 = A.S.odo; sim(1);
   const radio = (A.S.odo - o0) / Math.abs(A.S.yaw - y0);
-  ok('dirección trasera a tope: radio del eje delantero ≈ L / tan(75°) = 0,39 m', Math.abs(radio - A.L / Math.tan(1.30)) < 0.03, +radio.toFixed(2));
+  ok('dirección trasera: radio del eje delantero = L / tan(ángulo de las ruedas)', Math.abs(radio - A.L / Math.tan(Math.abs(A.S.steer))) < 0.03, `${radio.toFixed(2)} m con ${(A.S.steer * 180 / Math.PI).toFixed(0)}°`);
+  // dirección hidráulica: las ruedas no llegan al tope de golpe, y con teclado vuelven al centro al soltar
+  abrir('libre'); A.S.key = true; auto({ steer: 1 }); sim(0.5);
+  ok('en 0,5 s las ruedas giran como mucho 0,55 rad (1,1 rad/s)', Math.abs(A.S.steer) <= 0.551, +A.S.steer.toFixed(3));
+  sim(3); ok('detenido, el teclado llega al tope de 75°', Math.abs(Math.abs(A.S.steer) - A.STEER_MAX) < 0.01, +A.S.steer.toFixed(2));
+  auto({}); sim(3); ok('al soltar la tecla el volante vuelve al centro', Math.abs(A.S.steer) < 0.01 && Math.abs(A.S.wheel) < 0.01, +A.S.steer.toFixed(3));
+  // solo el motor (sin el monitor, que detendría la operación por vuelco): a 3 m/s el teclado pide el 65 % del tope
+  A.S.pos.set(-9, 0, 5.5); A.S.yaw = Math.PI / 2; A.applyPose(); A.setShuttle('F'); auto({ accel: 1 });
+  for (let t = 0; t < 2.5; t += 1 / 60) A.step(1 / 60);
+  auto({ accel: 1, steer: 1 }); for (let t = 0; t < 1.4; t += 1 / 60) A.step(1 / 60);
+  const fr = Math.abs(A.S.wheel) / A.WHEEL_TURNS, esperado = 1 - 0.35 * Math.min(1, Math.abs(A.S.v) / 3);
+  ok('a más velocidad el teclado pide menos tope (65 % a 3 m/s)', Math.abs(A.S.v) > 2 && Math.abs(fr - esperado) < 0.02, `${(fr * 100).toFixed(0)} % a ${A.S.v.toFixed(2)} m/s`);
+  auto({ brake: 1 }); sim(2);
+  ok('volante de 4 vueltas de tope a tope', Math.abs(A.WHEEL_TURNS - 4 * Math.PI) < 1e-9);
   // mástil
   abrir('libre'); A.S.key = true; auto({ lift: 1 }); sim(12); const hMax = A.forkHeight();
   ok('elevación máxima ≈ 3,4 m', hMax > 3.3 && hMax < 3.5, +hMax.toFixed(2));
@@ -143,6 +156,50 @@ PRUEBAS = {
   ok('estacionar: horquillas abajo, neutro y llave apagada cierra el escenario', st().terminado);
   auto({}); return T.R.splice(0); }""",
 
+"mandos": r"""() => { const { A, ok, sim, auto, abrir } = T; const V = A.THREE.Vector3;
+  abrir('libre'); A.S.key = true; A.setCamMode('cabina'); A.renderOnce(); sim(0.1);
+  // espejos: la imagen de un punto Q coincide con el punto del espejo donde el ojo ve su reflejo
+  const eye = A.camera.getWorldPosition(new V());
+  let peor = 0, vistos = 0;
+  for (const e of A.espejos.slice(0, 2)) {
+    const cv = e.convexo; e.convexo = 0;
+    if (!A.apuntarEspejo(e, eye)) { e.convexo = cv; continue; } vistos++;
+    const mw = e.m.matrixWorld, C = e.c.clone().applyMatrix4(mw), Tn = e.T.clone().transformDirection(mw), Bn = e.B.clone().transformDirection(mw);
+    const n = new V().crossVectors(Tn, Bn).normalize(); if (n.dot(eye.clone().sub(C)) < 0) n.negate();
+    for (const Q of [new V(2, 1, -6), new V(-3, 0.5, -4), new V(0.5, 1.5, -9)].map((q) => A.fk.localToWorld(q))) {
+      const Qr = Q.clone().addScaledVector(n, -2 * Q.clone().sub(C).dot(n));
+      const dir = Qr.clone().sub(eye); const t = C.clone().sub(eye).dot(n) / dir.dot(n); const M = eye.clone().addScaledVector(dir, t);
+      const a = Q.clone().applyMatrix4(e.cam.matrixWorldInverse).applyMatrix4(e.cam.projectionMatrix);
+      const b = M.clone().applyMatrix4(e.cam.matrixWorldInverse).applyMatrix4(e.cam.projectionMatrix);
+      peor = Math.max(peor, Math.hypot(a.x - b.x, a.y - b.y));
+    }
+    e.convexo = cv;
+  }
+  ok('espejos (como planos): reflejo geométricamente correcto desde el ojo', vistos === 2 && peor < 1e-3, peor.toExponential(1));
+  const e0 = A.espejos[0]; A.apuntarEspejo(e0, eye); const pos0 = e0.cam.matrixWorld.elements.slice(12, 15).join();
+  A.apuntarEspejo(e0, eye.clone().add(new V(0.15, 0, 0))); const pos1 = e0.cam.matrixWorld.elements.slice(12, 15).join();
+  ok('el reflejo cambia al mover la cabeza', pos0 !== pos1);
+  ok('central convexo y laterales levemente convexos (más campo)', A.espejos[2].convexo > A.espejos[0].convexo && A.espejos[0].convexo > 0);
+  // palanca de elevación tirada: suben las horquillas; al soltar vuelve al centro y se detiene
+  const [pl, pt, ps] = A.PALANCAS;
+  const h0 = A.forkHeight(); let hd = A.agarrar({ id: 'lift' }, A.S.leverAng.lift); A.sostener(hd, A.LEVER_MAX * pl.tirar); sim(1.5);
+  ok('tirar la palanca roja sube las horquillas', A.forkHeight() > h0 + 0.4, +A.forkHeight().toFixed(2));
+  A.soltar(hd); sim(0.6); const h1 = A.forkHeight(); sim(0.5);
+  ok('al soltar, la palanca vuelve al centro y la elevación se detiene', Math.abs(A.S.leverAng.lift) < 0.01 && Math.abs(A.forkHeight() - h1) < 1e-4);
+  hd = A.agarrar({ id: 'lift' }, A.S.leverAng.lift); A.sostener(hd, A.LEVER_MAX * pl.tirar * 0.1); sim(1); A.soltar(hd);
+  ok('zona muerta: un toque mínimo no mueve la hidráulica', Math.abs(A.forkHeight() - h1) < 1e-4);
+  hd = A.agarrar({ id: 'tilt' }, 0); A.sostener(hd, A.LEVER_MAX * pt.tirar); sim(1.5); A.soltar(hd);
+  ok('tirar la palanca amarilla inclina el mástil hacia atrás', A.S.tilt < -0.05, +(A.S.tilt * 180 / Math.PI).toFixed(1));
+  hd = A.agarrar({ id: 'side' }, 0); A.sostener(hd, -A.LEVER_MAX * ps.tirar); sim(1); A.soltar(hd);
+  ok('la palanca celeste mueve el desplazador lateral', Math.abs(A.S.side) > 0.05, +A.S.side.toFixed(3));
+  auto({ lift: 1 }); sim(0.3); ok('con las flechas la palanca roja acompaña el movimiento', A.S.leverAng.lift * pl.tirar > 0.2); auto({}); sim(1);
+  // inversor con la mano: empujar adelante = Adelante, tirar = Reversa
+  hd = A.agarrar({ id: 'inversor' }, A.S.shuttleAng); A.sostener(hd, 0.3 * A.INVERSOR.adelante);
+  ok('empujar el inversor pone Adelante', A.S.shuttle === 'F'); A.sostener(hd, -0.3 * A.INVERSOR.adelante);
+  ok('tirarlo pone Reversa', A.S.shuttle === 'R'); A.sostener(hd, 0); ok('al centro, Neutro', A.S.shuttle === 'N'); A.soltar(hd);
+  ok('pantalla de marcha en el parante, mirando al conductor', !!A.marchaMesh && A.marchaMesh.getWorldDirection(new V()).dot(eye.clone().sub(A.marchaMesh.getWorldPosition(new V())).normalize()) > 0.95);
+  auto({}); return T.R.splice(0); }""",
+
 'escuela': r"""async () => { const { A, ok, sim, abrir } = T;
   abrir('e-componentes'); sim(0.2);
   const hs = [...document.querySelectorAll('#hotspots .hs')];
@@ -204,8 +261,25 @@ async def main():
             for r in res:
                 fallas += not r['pasa']
                 print(f"{'✓' if r['pasa'] else '✗'} {r['nombre']}" + (f"  [{r['dato']}]" if r.get('dato') not in (None, '') else ''))
+        # arrastre real con el mouse sobre la palanca roja, en la vista de cabina
+        xy = await pg.evaluate("""() => { const { A, abrir, sim } = T; abrir('libre'); A.S.key = true; A.setCamMode('cabina');
+          A.look.yaw = 0.55; A.look.pitch = -0.75; A.renderOnce(); sim(0.05); A.renderOnce();
+          const pl = A.PALANCAS[0]; const p = pl.node.localToWorld(pl.punta.clone()).project(A.camera);
+          return { x: (p.x * 0.5 + 0.5) * innerWidth, y: (-p.y * 0.5 + 0.5) * innerHeight, h: A.forkHeight(), tirar: pl.tirar }; }""")
+        await pg.mouse.move(xy['x'], xy['y'] + 6); await pg.mouse.down(); await pg.mouse.move(xy['x'], xy['y'] + 120, steps=6)
+        h = await pg.evaluate("() => { T.sim(1.2); return { h: T.A.forkHeight(), held: T.A.S.leverHeld.lift }; }")
+        await pg.mouse.up()
+        suelta = await pg.evaluate("() => { T.sim(0.5); return !T.A.S.leverHeld.lift && Math.abs(T.A.S.leverAng.lift) < 0.01; }")
+        ok1 = h['held'] and h['h'] > xy['h'] + 0.3
+        print(f"\n== mouse\n{'✓' if ok1 else '✗'} arrastrar la palanca roja con el mouse sube las horquillas  [{xy['h']:.2f} → {h['h']:.2f} m]")
+        print(f"{'✓' if suelta else '✗'} al soltar el mouse la palanca vuelve al centro")
+        fallas += (not ok1) + (not suelta)
         if CAPTURAS:
-            await pg.evaluate("() => { const {A, abrir, sim, auto} = T; abrir('s-peatones'); A.frameCamera(8, 4.5, 0.4); sim(2); A.renderOnce(); }")
+            await pg.evaluate("() => { const {A, abrir, sim} = T; abrir('libre'); A.S.key = true; A.setShuttle('F'); A.setCamMode('cabina'); A.look.yaw = 0; A.look.pitch = -0.12; sim(0.3); for (let i = 0; i < 4; i++) A.renderOnce(); }")
+            await pg.screenshot(path=f'{CAPTURAS}/cabina.png')
+            await pg.evaluate("() => { const {A, sim} = T; A.look.yaw = 0.55; A.look.pitch = -0.7; sim(0.1); for (let i = 0; i < 4; i++) A.renderOnce(); }")
+            await pg.screenshot(path=f'{CAPTURAS}/palancas.png')
+            await pg.evaluate("() => { const {A, abrir, sim} = T; abrir('s-peatones'); A.frameCamera(8, 4.5, 0.4); sim(2); A.renderOnce(); }")
             await pg.screenshot(path=f'{CAPTURAS}/escenario.png')
             await pg.evaluate("() => { const {A, abrir, sim, auto} = T; abrir('o-recepcion'); A.S.key = true; A.setShuttle('F'); auto({accel:1}); sim(5); auto({brake:1}); sim(0.5); A.renderOnce(); }")
             await pg.screenshot(path=f'{CAPTURAS}/retroalimentacion.png')

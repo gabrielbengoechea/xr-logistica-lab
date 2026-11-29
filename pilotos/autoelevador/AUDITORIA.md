@@ -98,3 +98,17 @@ original» y la conducción libre sigue en el menú.
 
 **No ejecutado (pendiente):** Meta Quest real, celulares reales, mando físico, medición de FPS en dispositivos y prueba con estudiantes
 (calibrar los tiempos objetivo y la dificultad).
+
+## 8. Ajustes después de la prueba con estudiantes
+
+| Problema reportado | Causa encontrada | Cambio |
+|---|---|---|
+| Los espejos no funcionaban como espejos | Eran cámaras fijas mirando hacia atrás: la imagen no dependía de la cabeza del conductor; el izquierdo además salía negro y el central del modelo estaba orientado hacia el techo | Reflejo real desde el ojo reflejado en el plano de cada espejo, con frustum fuera de eje y la imagen pegada con las UV del espejo; espejos reorientados hacia atrás; laterales levemente convexos y central convexo |
+| La marcha no se veía | La pantalla del tablero queda detrás del aro y el centro del volante | Pantalla nueva en el parante derecho del techo (marcha, velocidad y altura) y la marcha grande en la visera de la VR |
+| Las horquillas se manejaban con los sticks | En la VR los sticks también comandaban la hidráulica; el agarre de las palancas era chico y sin indicación. Además, tirar la palanca amarilla inclinaba hacia adelante (error del piloto original) | Hidráulica solo con las palancas en la VR; punto de agarre en la perilla, resaltado azul y vibración al acercar la mano; la palanca sigue el ángulo de la mano, con zona muerta, respuesta progresiva y resorte al centro; tirar la amarilla inclina hacia atrás; el inversor también se agarra; en la cabina de escritorio, palancas e inversor se arrastran con el mouse |
+| Giro muy brusco, «derrapando» | El volante llegaba a tope en 2 s con teclado y las ruedas lo seguían al instante: a velocidad el equipo giraba sobre sí mismo | Volante de 4 vueltas de tope a tope; ruedas limitadas a 1,1 rad/s (dirección hidráulica); con teclado o stick el volante vuelve al centro y, a velocidad máxima, el tope pedido baja al 65 % |
+
+Verificado en Chrome (65 comprobaciones): el reflejo de puntos de prueba coincide con la geometría del espejo desde el ojo (error menor
+a 0,001 en coordenadas de pantalla), el reflejo cambia al mover la cabeza, cada palanca mueve lo que corresponde y vuelve al centro,
+el inversor cambia de marcha con la mano, la pantalla de marcha mira al conductor, el arrastre real con el mouse sube las horquillas y
+las limitaciones de la dirección. **Falta probarlo de nuevo en el Meta Quest** con estudiantes.
