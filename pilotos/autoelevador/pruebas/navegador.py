@@ -200,6 +200,42 @@ PRUEBAS = {
   ok('pantalla de marcha en el parante, mirando al conductor', !!A.marchaMesh && A.marchaMesh.getWorldDirection(new V()).dot(eye.clone().sub(A.marchaMesh.getWorldPosition(new V())).normalize()) > 0.95);
   auto({}); return T.R.splice(0); }""",
 
+"visual": r"""() => { const { A, ok, sim, auto, abrir } = T; const V = A.THREE.Vector3;
+  abrir('libre'); A.calidad('alta'); A.renderOnce();
+  ok('calidad alta: sombras de 2048 y focos de techo', A.renderer.shadowMap.enabled && A.luces.sol.shadow.mapSize.x === 2048 && A.ambiente.focos.every((f) => f.visible));
+  ok('entorno reflejado capturado del propio depósito (PMREM)', A.scene.environment?.mapping === A.THREE.CubeUVReflectionMapping);
+  ok('tone mapping ACES', A.renderer.toneMapping === A.THREE.ACESFilmicToneMapping);
+  A.calidad('media'); A.renderOnce();
+  ok('calidad media: sombras de 1024, sin focos ni foco de faros', A.luces.sol.shadow.mapSize.x === 1024 && A.ambiente.focos.every((f) => !f.visible));
+  A.calidad('baja'); A.renderOnce(); ok('calidad baja: sin sombras', !A.renderer.shadowMap.enabled);
+  A.calidad('alta'); A.ambiente.xr(true);
+  ok('en la VR: sombra de 1024 actualizada cuadro por medio, sin focos', A.luces.sol.shadow.mapSize.x === 1024 && !A.renderer.shadowMap.autoUpdate && A.ambiente.focos.every((f) => !f.visible));
+  A.ambiente.xr(false); ok('al salir de la VR vuelve la calidad alta', A.luces.sol.shadow.mapSize.x === 2048 && A.renderer.shadowMap.autoUpdate);
+  // luces del equipo ligadas al estado
+  const L = A.lucesEquipo;
+  A.S.key = false; L.cuadro(0.1); ok('apagado: faros apagados, sin baliza ni punto azul', L.foco.intensity === 0 && !L.puntoAzul.visible);
+  A.S.key = true; let destello = false; for (let i = 0; i < 40; i++) { L.cuadro(1 / 60); if (L.baliza.material.color.r > 2) destello = true; }
+  ok('encendido: faros con foco y baliza intermitente', L.foco.intensity > 0 && destello);
+  A.setShuttle('R'); L.cuadro(1 / 60); ok('reversa: punto azul de advertencia detrás', L.puntoAzul.visible);
+  A.setShuttle('N'); auto({ brake: 1 }); sim(0.3); L.cuadro(1 / 60);
+  ok('frenando: luces traseras de freno', L.grupo.children.some((c) => c.isMesh && c.material.color.r >= 3));
+  auto({}); A.setShuttle('F'); sim(0.2); L.cuadro(1 / 60); ok('sin reversa no hay punto azul', !L.puntoAzul.visible);
+  // equipamiento con colisión: el rack lateral frena al equipo como una estantería
+  abrir('o-almacenamiento'); A.S.pos.set(10.2, 0, -6.5); A.S.yaw = Math.PI / 2; A.applyPose(); A.setShuttle('F'); auto({ accel: 0.7 });
+  sim(5, () => T.st().ev.infracciones.length); auto({ brake: 1 }); sim(1);
+  ok('el rack lateral es sólido y cuenta como estantería', A.S.pos.x < 12.4 && T.st().ev.infracciones.some((i) => i.id === 'choqueEstanteria'), T.st().ev.infracciones.map((i) => i.id).join(','));
+  // la cámara exterior no queda detrás de una estructura
+  abrir('libre'); A.S.pos.set(-9.0, 0, -5.6); A.S.yaw = 0; A.applyPose(); A.setCamMode('exterior');
+  A.camera.position.set(-9.0, 2.4, -9.6); A.renderOnce(); sim(0.1); A.renderOnce();
+  const tgt = A.fk.localToWorld(new V(0, 1.1, -0.6)); const dir = A.camera.position.clone().sub(tgt); const dist = dir.length();
+  const rc = new A.THREE.Raycaster(tgt, dir.normalize(), 0, dist - 0.05);
+  const tapa = rc.intersectObjects(A.ambiente.grupo.children.filter((o) => /Almacenaje/.test(o.name)), true).length;
+  ok('la cámara no atraviesa el almacenaje en bloque', tapa === 0, `${dist.toFixed(2)} m`);
+  // HUD de instrumentos
+  abrir('p-transporte'); A.S.tilt = -0.05; A.renderOnce();
+  ok('HUD: inclinación del mástil y porcentaje de capacidad', /atrás/.test(document.getElementById('sTilt').textContent) && /% de la capacidad/.test(document.getElementById('sCap').textContent), document.getElementById('sTilt').textContent + ' · ' + document.getElementById('sCap').textContent);
+  auto({}); return T.R.splice(0); }""",
+
 'escuela': r"""async () => { const { A, ok, sim, abrir } = T;
   abrir('e-componentes'); sim(0.2);
   const hs = [...document.querySelectorAll('#hotspots .hs')];

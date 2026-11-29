@@ -6,9 +6,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { iniciarAcademia } from './src/academia.js';
+import { crearAmbiente, calidadAutomatica } from './src/ambiente.js';
+import { crearLucesEquipo } from './src/equipo.js';
 import { EQUIPO } from './src/contenido.js';
 
 /* =====================================================================
@@ -66,13 +67,11 @@ renderer.xr.setFoveation(1);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xdfe5ec);
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.55;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.15));
+// luces base: src/ambiente.js las ajusta (sombras, color, intensidad) y captura el entorno reflejado del propio depósito
+const hemi = new THREE.HemisphereLight(0xffffff, 0x8a8f96, 1.15);
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(-6, 12, 4);
-scene.add(sun);
+scene.add(hemi, sun);
 
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 120);
 const orbit = new OrbitControls(camera, canvas);
@@ -272,7 +271,7 @@ function animateMarkers(t) {
 (() => {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d'); const gr = g.createRadialGradient(64, 64, 8, 64, 64, 64);
-  gr.addColorStop(0, 'rgba(0,0,0,.55)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  gr.addColorStop(0, 'rgba(0,0,0,.32)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 3.0), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
   m.rotation.x = -Math.PI / 2; m.position.set(0, 0.006, -0.75); fk.add(m);
 })();
@@ -417,6 +416,8 @@ function collides(sh) {
   return null;
 }
 const extraObstacles = [];   // obstáculos que agrega un escenario (por ejemplo, peatones se tratan aparte)
+/** Obstáculo permanente (equipamiento del depósito que agrega src/ambiente.js). */
+function agregarFijo(o) { STATIC.push(o); }
 
 /* =====================================================================
    Pallets: tomar y apoyar
@@ -823,6 +824,8 @@ function step(dt) {
       haptic(0.9, 160);
     }
     if (Math.abs(S.v) > 0.15) emit('choque', { what: hit.what, tipo: hit.tipo, kind: hit.s.kind, kmh, p: hit.p });
+    if (kmh > 2 && !renderer.xr.isPresenting) temblor = Math.min(0.35, 0.1 + kmh / 30);
+    if (kmh > 2) { document.body.classList.remove('golpe'); void document.body.offsetWidth; document.body.classList.add('golpe'); }
     S.v = 0;
   }
   // aceleraciones medidas (para la seguridad): longitudinal filtrada y lateral de la curva
@@ -947,10 +950,25 @@ function syncUI() {
 ui.key.addEventListener('change', () => { if (ui.key.checked !== S.key) toggleKey(); syncUI(); });
 ui.estop.addEventListener('change', () => { if (ui.estop.checked !== S.estop) toggleEstop(); });
 document.querySelectorAll('.shuttle button').forEach((b) => b.addEventListener('click', () => setShuttle(b.dataset.s)));
+const hud = { arc: document.getElementById('gArc'), bH: document.getElementById('bH'), tilt: document.getElementById('sTilt'), gTilt: document.getElementById('gTilt'),
+  bCap: document.getElementById('bCap'), cap: document.getElementById('sCap') };
+const CAP_600 = (EQUIPO.capacidadKg * EQUIPO.centroCargaM) / 0.6;   // capacidad orientativa con un pallet de 1.200 mm (centro a 600 mm)
 function updatePanel() {
-  ui.v.textContent = (Math.abs(S.v) * 3.6).toFixed(1).replace('.', ',');
-  ui.h.textContent = forkHeight().toFixed(2).replace('.', ',');
-  ui.b.textContent = S.carried ? S.carried.kg : '0';
+  const kmh = Math.abs(S.v) * 3.6, h = forkHeight();
+  ui.v.textContent = kmh.toFixed(1).replace('.', ',');
+  hud.arc.style.strokeDashoffset = String(157.08 * (1 - Math.min(1, kmh / 12)));
+  hud.arc.classList.toggle('alto', kmh > 10);
+  ui.h.textContent = h.toFixed(2).replace('.', ',');
+  hud.bH.style.width = `${Math.min(100, (h / 3.46) * 100)}%`;
+  hud.bH.classList.toggle('alto', !!S.carried && h > 0.5 && Math.abs(S.v) > 0.55);
+  const deg = THREE.MathUtils.radToDeg(S.tilt);
+  hud.tilt.textContent = `${deg > 0.05 ? '+' : ''}${deg.toFixed(1).replace('.', ',')}° ${deg < -0.5 ? 'atrás' : deg > 0.5 ? 'adelante' : ''}`.trim();
+  hud.gTilt.style.transform = `rotate(${deg * 2.5}deg)`;
+  const kg = S.carried ? S.carried.kg : 0, pct = kg / CAP_600;
+  ui.b.textContent = kg.toLocaleString('es-UY');
+  hud.bCap.style.width = `${Math.min(100, pct * 100)}%`;
+  hud.bCap.classList.toggle('alto', pct > 0.8 && pct <= 1); hud.bCap.classList.toggle('excede', pct > 1);
+  hud.cap.textContent = kg ? `${Math.round(pct * 100)} % de la capacidad a 600 mm` : 'sin carga';
 }
 let toastT = 0;
 function say(msg) {
@@ -964,6 +982,7 @@ let lastMsg = null;
 let camMode = 'exterior';
 const camTarget = new THREE.Vector3();
 function toggleCam() {
+  if (!renderer.xr.isPresenting) transicion = { t: 0, p0: camera.position.clone(), q0: camera.quaternion.clone(), pDes: new THREE.Vector3(), qDes: new THREE.Quaternion(), fin: false };
   camMode = camMode === 'exterior' ? 'cabina' : 'exterior';
   orbit.enabled = camMode === 'exterior';
   document.getElementById('btnCam').querySelector('span').textContent = camMode === 'exterior' ? 'Cabina' : 'Exterior';
@@ -1004,7 +1023,15 @@ addEventListener('pointermove', (e) => {
   look.yaw = look.drag.yaw - (e.clientX - look.drag.x) * 0.005;
   look.pitch = THREE.MathUtils.clamp(look.drag.pitch - (e.clientY - look.drag.y) * 0.005, -1.2, 0.9);
 });
-function updateDesktopCamera() {
+const camSeg = { interactua: false, ultima: 0 };
+orbit.addEventListener('start', () => { camSeg.interactua = true; });
+orbit.addEventListener('end', () => { camSeg.interactua = false; camSeg.ultima = performance.now(); });
+let transicion = null;       // pasaje suave entre cabina y exterior
+let temblor = 0;             // golpe: la cámara de escritorio tiembla un instante (nunca en la VR)
+const rayoCam = new THREE.Raycaster();
+let obstaculosCam = [];      // mallas que la cámara exterior no atraviesa (edificio, estanterías y equipamiento)
+const _des = new THREE.Vector3(), _dq = new THREE.Quaternion();
+function updateDesktopCamera(dt = 0) {
   if (camMode === 'cabina') {
     camera.position.copy(EYE); fk.localToWorld(camera.position);
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(look.pitch, S.yaw + Math.PI + look.yaw, 0, 'YXZ'));
@@ -1012,20 +1039,51 @@ function updateDesktopCamera() {
     camera.fov = 75; camera.updateProjectionMatrix();
   } else {
     camera.fov = 55; camera.updateProjectionMatrix();
-    if (ctl.camLibre) { orbit.update(); return; }   // la Escuela o una demostración manejan el punto de mira
+    if (ctl.camLibre) { orbit.update(); dentroDeLaNave(camera.position); return; }   // la Escuela, el menú o una demostración manejan el punto de mira
     const target = _a.set(0, 1.1, -0.6); fk.localToWorld(target);
     const delta = target.clone().sub(camTarget);
     camTarget.copy(target); orbit.target.copy(target);
     camera.position.add(delta);    // la cámara acompaña al autoelevador manteniendo el ángulo que eligió el usuario
+    // seguimiento suave: si no la estás moviendo y el equipo avanza, se acomoda de a poco detrás de él
+    if (!camSeg.interactua && performance.now() - camSeg.ultima > 1500 && Math.abs(S.v) > 0.3) {
+      const off = camera.position.clone().sub(target);
+      const r = Math.hypot(off.x, off.z);
+      let az = Math.atan2(off.x, off.z);
+      let d = S.yaw + Math.PI - az; d = Math.atan2(Math.sin(d), Math.cos(d));
+      az += d * Math.min(1, dt * 1.1 * Math.min(1, Math.abs(S.v) / 1.5));
+      camera.position.set(target.x + Math.sin(az) * r, camera.position.y, target.z + Math.cos(az) * r);
+    }
     orbit.update();
+    // la cámara no atraviesa paredes ni estanterías: si algo se interpone, se acerca al equipo
+    if (obstaculosCam.length) {
+      const dir = camera.position.clone().sub(target); const dist = dir.length(); dir.divideScalar(dist);
+      rayoCam.set(target, dir); rayoCam.far = dist;
+      const hit = rayoCam.intersectObjects(obstaculosCam, true)[0];
+      if (hit) camera.position.copy(target).addScaledVector(dir, Math.max(0.6, hit.distance - 0.3));
+    }
   }
   dentroDeLaNave(camera.position);
+  if (temblor > 0) { temblor = Math.max(0, temblor - dt); const a = temblor * 0.06; camera.position.add(_des.set((Math.random() - 0.5) * a, (Math.random() - 0.5) * a, (Math.random() - 0.5) * a)); }
+  if (transicion) {
+    transicion.t += dt;
+    const e = Math.min(1, transicion.t / 0.45), k = e * e * (3 - 2 * e);
+    transicion.pDes.copy(camera.position); transicion.qDes.copy(camera.quaternion);
+    camera.position.lerpVectors(transicion.p0, transicion.pDes, k);
+    camera.quaternion.slerpQuaternions(transicion.q0, transicion.qDes, k);
+    transicion.fin = e >= 1;
+  }
 }
 /** La cámara exterior no sale de la nave (si no, se ven las paredes desde afuera). */
 function dentroDeLaNave(p) {
   p.x = THREE.MathUtils.clamp(p.x, -ROOM.hx + 0.4, ROOM.hx - 0.4);
   p.z = THREE.MathUtils.clamp(p.z, -ROOM.hz + 0.4, ROOM.hz - 0.4);
   p.y = THREE.MathUtils.clamp(p.y, 0.4, 7.4);
+}
+/** Después de dibujar, la cámara vuelve a su pose real (la transición solo cambia lo que se ve). */
+function despuesDeDibujar() {
+  if (!transicion) return;
+  camera.position.copy(transicion.pDes); camera.quaternion.copy(transicion.qDes);
+  if (transicion.fin) transicion = null;
 }
 /** Ubica la cámara exterior detrás y arriba del autoelevador (al empezar un escenario). */
 function frameCamera(dist = 7.5, alto = 4.2, lado = 0.6) {
@@ -1076,6 +1134,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   visorMesh.visible = true;
   setTimeout(calibrate, 400);
   document.body.classList.add('xr');
+  ambiente?.xr(true);
   emit('xr', { on: true });
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -1083,6 +1142,7 @@ renderer.xr.addEventListener('sessionend', () => {
   visorMesh.visible = false;
   camera.position.set(-6, 5, 10);
   document.body.classList.remove('xr');
+  ambiente?.xr(false);
   emit('xr', { on: false });
 });
 
@@ -1156,7 +1216,7 @@ const motor = {
   on, emit, say, haptic, setShuttle, toggleKey, toggleEstop, honk, toggleCam, setCamMode, frameCamera, calibrate,
   applyPose, resetVehicle, restoreWorld, setConesVisible, setForkHeight, placeInFront, startCarrying, placePallet, palletBaseY,
   forkInPocket, forkHeight, palletBox, bodyBox, distToObb, supportUnder, dropPallet, dropLoadForward, palletByName, collides, shapes, obb, overlap,
-  markPick, markDrop, auto, syncUI, fmtTime, vehicleState, extraObstacles,
+  markPick, markDrop, auto, syncUI, fmtTime, vehicleState, extraObstacles, agregarFijo, luces: { hemi, sol: sun },
   get camMode() { return camMode; }, get xrPresenting() { return renderer.xr.isPresenting; }, vrSupported, enterVR,
   setHaptics(on) { hapticsOn = on; },
   visorTexto: null, seguridad: null,
@@ -1171,6 +1231,14 @@ resetVehicle();
 camera.position.copy(S.pos).add(new THREE.Vector3(-5.5, 4.2, 6.5));
 camTarget.copy(S.pos); orbit.target.copy(S.pos); orbit.update();
 syncUI();
+// ambiente visual (luz, sombras, entorno, equipamiento) y luces del equipo, antes de la Academy
+let ambiente = null;
+ambiente = crearAmbiente(motor);
+const lucesEquipo = crearLucesEquipo(motor);
+motor.ambiente = ambiente; motor.lucesEquipo = lucesEquipo;
+motor.calidad = (nivel) => { const n = nivel === 'auto' ? calidadAutomatica() : nivel; ambiente.aplicarCalidad(n); lucesEquipo.calidad(n); };
+motor.calidad('auto');
+obstaculosCam = ['Building', 'Racks'].map((n) => scene.getObjectByName(n)).filter(Boolean).concat(ambiente.grupo.children.filter((o) => /Almacenaje|RackLateral/.test(o.name)));
 const academia = iniciarAcademia(motor);
 
 const clock = new THREE.Timer();
@@ -1182,13 +1250,16 @@ renderer.setAnimationLoop((t) => {
   updateGamepad();
   if (!ctl.pausado) step(dt);
   academia.cuadro(dt, t / 1000);
+  lucesEquipo.cuadro(dt);
+  ambiente.cuadro();
   animateMarkers(t / 1000);
   uiTick += dt;
   if (uiTick > 0.2) { uiTick = 0; drawDash(); drawMarcha(); if (renderer.xr.isPresenting) drawVisor(); else updatePanel(); }
   renderMirrors();
   if (renderer.xr.isPresenting) visorMesh.visible = true;
-  else updateDesktopCamera();
+  else updateDesktopCamera(dt);
   renderer.render(scene, camera);
+  despuesDeDibujar();
 });
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
-if (DEBUG) Object.assign(window, { __ae: { ...motor, academia, espejos, apuntarEspejo, agarrar, sostener, soltar, PALANCAS, INVERSOR, look, marchaMesh, LEVER_MAX, STEER_MAX, WHEEL_TURNS, renderOnce() { renderMirrors(); updateDesktopCamera(); renderer.render(scene, camera); }, pause() { renderer.setAnimationLoop(null); }, drawDash, step, tryPick, get taskIdx() { return academia.pasoIdx; } } });
+if (DEBUG) Object.assign(window, { __ae: { ...motor, academia, ambiente, lucesEquipo, espejos, apuntarEspejo, agarrar, sostener, soltar, PALANCAS, INVERSOR, look, marchaMesh, LEVER_MAX, STEER_MAX, WHEEL_TURNS, renderOnce() { lucesEquipo.cuadro(1 / 60); drawDash(); drawMarcha(); updatePanel(); renderMirrors(); updateDesktopCamera(1); renderer.render(scene, camera); despuesDeDibujar(); }, pause() { renderer.setAnimationLoop(null); }, drawDash, step, tryPick, get taskIdx() { return academia.pasoIdx; } } });

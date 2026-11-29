@@ -112,3 +112,49 @@ Verificado en Chrome (65 comprobaciones): el reflejo de puntos de prueba coincid
 a 0,001 en coordenadas de pantalla), el reflejo cambia al mover la cabeza, cada palanca mueve lo que corresponde y vuelve al centro,
 el inversor cambia de marcha con la mano, la pantalla de marcha mira al conductor, el arrastre real con el mouse sube las horquillas y
 las limitaciones de la dirección. **Falta probarlo de nuevo en el Meta Quest** con estudiantes.
+
+## 9. Evolución gráfica
+
+### Diagnóstico visual (medido en la versión de `main` antes del cambio)
+
+| Aspecto | Estado | Efecto |
+|---|---|---|
+| Motor | three.js r186 con WebGL y WebXR, sin compilación; modelos generados con scripts de Blender (`fuente/`) | Sin restricciones de motor; los modelos se pueden ampliar desde código |
+| Sombras | Desactivadas | Objetos «flotando», sin volumen |
+| Luces | Hemisférica fuerte (1,15) y una direccional | Iluminación plana |
+| Reflejos | Entorno genérico (`RoomEnvironment` de three.js) | El metal y la pintura no reflejan el depósito |
+| Materiales | Un material PBR por atlas (2048 × 2048: color, normal, ORM, AO), filtrado anisotrópico en 1 | El piso se ve borroso en ángulo rasante |
+| Luminarias | Sin emisión | El techo no explica de dónde viene la luz |
+| Escenario | 4 módulos de estantería, 12 pallets, 3 zonas | Nave vacía: falta escala y uso |
+| Detalle del equipo | El modelo ya tenía cadenas, mangueras, cilindros, faros, baliza y luz azul, pero sin luz propia | Detalle desaprovechado |
+| Rendimiento | 48 draw calls y 25 mil triángulos en la vista de cabina | Mucho margen en computadora |
+| Cámara del menú | Fuera de la nave, mirando la pared por fuera | Primera impresión mala (corregido) |
+
+### Lo que se hizo
+
+| Área | Cambio |
+|---|---|
+| Luz y sombras | Luz cenital fría de lucernarios con sombras PCF (2048 en calidad alta), hemisférica baja, focos sin sombra bajo seis luminarias, niebla muy leve para la profundidad; tone mapping ACES (comparado con Neutral y AgX, fue el de mejor contraste y color) |
+| Reflejos | Entorno capturado del propio depósito con PMREM al cargar |
+| Materiales | Filtrado anisotrópico x8 en todos los mapas PBR; intensidad de reflejo ajustada para equipo y depósito; film stretch físico (transparente con clearcoat) |
+| Techo | Luminarias y lucernarios emisivos (instancias) |
+| Depósito | Almacenaje en bloque (16 unidades con film), rack selectivo lateral cargado (2 módulos, 3 niveles), protectores de puntales, extintores con cartel, bolardos y semáforo en el portón, zona de carga, flechas de circulación, huellas de rodado, cartel colgante del pasillo. Las cargas reutilizan geometría y materiales PBR del modelo con `InstancedMesh` |
+| Equipo | Faros con foco, baliza intermitente, luces de freno, de reversa y de trabajo trasera, punto azul en el piso; todo ligado al estado (llave, freno, marcha) |
+| Cámara | Seguimiento suave detrás del equipo, sin atravesar estructuras, transición entre cabina y exterior, temblor breve al chocar (no en VR); cámara del menú dentro de la nave |
+| HUD | Panel de instrumentos oscuro: velocímetro con el límite, altura, inclinación del mástil, carga y porcentaje de capacidad, seguridad y objetivo; marca de golpe |
+| Calidad | Selector Automática, Alta, Media y Baja; en VR, calidad media con la sombra cada dos cuadros |
+
+### Resultados medidos
+
+- Vista de cabina: de 48 a 113 draw calls y de 25 mil a 65 mil triángulos (sigue siendo una escena liviana para una computadora).
+- Pruebas: 26 de lógica y 80 comprobaciones en Chrome (15 nuevas de la capa visual: niveles de calidad, entorno reflejado, luces del
+  equipo según su estado, colisión del rack nuevo, cámara que no atraviesa el almacenaje y panel de instrumentos), consola sin errores.
+- Capturas antes y después con cámaras fijas (vista general, equipo, estantería, piso y muelle, cabina).
+
+### Pendiente
+
+- **Medir FPS en el Meta Quest y en celulares.** En Chrome sin interfaz la GPU es por software y no sirve para medir.
+- **Geometría base del equipo y del depósito:** sigue siendo la de los scripts de Blender. Una próxima etapa puede sumar ahí dibujo de
+  neumáticos, tornillería y desgaste en las texturas (y regenerar los `.glb` con `build_autoelevador.py`).
+- Cadenas que se desplazan al elevar (hoy son parte del mástil interior y suben con él), oclusión ambiental en tiempo real (no se
+  agregó porque el posprocesado no funciona en WebXR y cuesta en el Quest) y texturas KTX2 comprimidas para bajar memoria.
