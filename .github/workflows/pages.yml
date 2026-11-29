@@ -1,11 +1,11 @@
 name: Sitio en GitHub Pages
 
-# Publica la portada de estudiantes, el visor 3D y el inventario en
+# Publica la portada de estudiantes, los pilotos WebXR, el visor 3D y el inventario en
 # https://gabrielbengoechea.github.io/xr-logistica-lab/ (sin backend: ver web-dashboard/README.md).
 on:
   push:
     branches: [main]
-    paths: ["web-dashboard/**", "models/**", "backend/**", ".github/workflows/pages.yml"]
+    paths: ["web-dashboard/**", "models/**", "pilotos/**", "backend/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

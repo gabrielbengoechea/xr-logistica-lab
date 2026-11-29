@@ -58,6 +58,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Archivos 3D (.glb, .fbx, .blend y manifest.json) servidos tal cual desde /models
     if cfg.models_dir.is_dir():
         app.mount("/models", StaticFiles(directory=cfg.models_dir), name="models")
+    # Pilotos WebXR (pilotos/, al lado de /models): los juegos y sus modelos, que también usa el catálogo
+    pilotos_dir = cfg.models_dir.parent / "pilotos"
+    if pilotos_dir.is_dir():
+        app.mount("/pilotos", StaticFiles(directory=pilotos_dir, html=True), name="pilotos")
     return app
 
 

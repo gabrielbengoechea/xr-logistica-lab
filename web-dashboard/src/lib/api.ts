@@ -27,7 +27,8 @@ export function slugZona(zona: string): string {
 
 /**
  * Ruta de un recurso de la API en el sitio estático. El manifest y el inventario son JSON exportados por
- * backend/tools/exportar_sitio.py; los modelos van en models/. Lo demás (telemetría) no existe sin servidor.
+ * backend/tools/exportar_sitio.py; los modelos van en models/ y los de los pilotos WebXR, en pilotos/. Lo demás
+ * (telemetría) no existe sin servidor.
  */
 export function rutaEstatica(path: string, base: string = import.meta.env.BASE_URL): string {
   const [ruta = '', consulta = ''] = path.split('?')
@@ -36,7 +37,7 @@ export function rutaEstatica(path: string, base: string = import.meta.env.BASE_U
     const zona = new URLSearchParams(consulta).get('zone')
     return `${base}datos/${zona ? `inventario-${slugZona(zona)}` : 'inventario'}.json`
   }
-  if (ruta.startsWith('/models/')) return `${base}${ruta.slice(1)}`
+  if (ruta.startsWith('/models/') || ruta.startsWith('/pilotos/')) return `${base}${ruta.slice(1)}`
   return path
 }
 

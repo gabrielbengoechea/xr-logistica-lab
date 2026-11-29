@@ -27,3 +27,11 @@ def test_exporta_datos_y_modelos(tmp_path: Path) -> None:
         por_zona = json.loads((tmp_path / "datos" / f"inventario-{exportar_sitio.slug_zona(zona)}.json").read_text(encoding="utf-8"))
         assert all(i["location"]["zone"] == zona for i in por_zona["items"])
     assert (tmp_path / ".nojekyll").exists()
+    # Los pilotos WebXR van al sitio sin las fuentes de Blender ni los .glb completos
+    pilotos = tmp_path / "pilotos"
+    for pagina in ("autoelevador/index.html", "robot-6-ejes/index.html", "ar-mesa/index.html", "motor-jet/index.html", "atlas.html"):
+        assert (pilotos / pagina).is_file(), pagina
+    assert (pilotos / "autoelevador" / "modelo" / "Autoelevador_web.glb").is_file()
+    assert not (pilotos / "autoelevador" / "modelo" / "Autoelevador.glb").exists()
+    assert not any(p.suffix in {".blend", ".fbx", ".py"} for p in pilotos.rglob("*"))
+    assert not (pilotos / "autoelevador" / "fuente").exists()

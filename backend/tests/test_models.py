@@ -65,7 +65,7 @@ def test_modelos_de_los_proyectos_agrupados(client: TestClient) -> None:
     robot = client.get("/api/v1/models/robot-6-ejes").json()
     assert robot["collection_name"] == "Brazo robótico (RA)"
     assert robot["available"] is True
-    assert robot["urls"]["glb"] == "/models/proyectos/robot/robot-6-ejes.glb"
+    assert robot["urls"]["glb"] == "/pilotos/robot-6-ejes/modelo/Robot6Ejes_web.glb"  # sin copia en /models
     assert robot["urls"]["usdz"].endswith(".usdz")
     assert robot["files"]["fbx"] is None
     assert robot["mass_kg"] is None
@@ -94,3 +94,10 @@ def test_solo_proyectos_o_ids_repetidos(tmp_path: Path, settings: Settings) -> N
         assert "repetidos" in str(e)
     else:
         raise AssertionError("se esperaba un error por id repetido")
+
+
+def test_sirve_los_pilotos(client: TestClient) -> None:
+    pagina = client.get("/pilotos/autoelevador/")
+    assert pagina.status_code == 200
+    assert "juego.js" in pagina.text
+    assert client.get("/pilotos/autoelevador/modelo/Autoelevador_web.glb").status_code == 200

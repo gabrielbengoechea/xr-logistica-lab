@@ -42,6 +42,7 @@ Quest (Unity) ──HTTP POST /api/v1/telemetry/session──▶ FastAPI ──W
 | `web-dashboard/` | Student portal, 3D model viewer and live teacher panel | React 18, TypeScript, Vite, Tailwind CSS, three.js, React Three Fiber |
 | `vr-client/` | Mixed-reality app: passthrough, hands, exploded view, snapping, telemetry | Unity 6, C#, OpenXR, XR Interaction Toolkit 3, XR Hands, Meta OpenXR |
 | [`artigas1-vr/`](artigas1-vr/README.md) | Artigas-1 Unity project, its Blender 3D kit and test tools | Unity 6, C#, XR Interaction Toolkit 3, OpenXR, URP |
+| [`pilotos/`](pilotos/README.md) | WebXR pilots opened from the student portal: forklift game, 6-axis robot, port atlas, turbofan engine and tabletop AR | three.js r186, WebXR |
 | `web-dashboard/public/artigas1/` | Artigas-1 browser walkthrough (desktop or Quest via WebXR) | three.js 0.170, WebXR |
 
 ## Artigas-1 at a glance
