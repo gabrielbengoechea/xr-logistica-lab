@@ -88,6 +88,9 @@ Los enlaces están en `src/contenido.js` y en cada tarjeta de error.
 <kbd>Q</kbd>/<kbd>E</kbd> inclinar atrás/adelante · <kbd>←</kbd>/<kbd>→</kbd> desplazador · <kbd>F</kbd> <kbd>N</kbd> <kbd>R</kbd> inversor ·
 <kbd>K</kbd> llave · <kbd>X</kbd> parada · <kbd>H</kbd> bocina · <kbd>C</kbd> cámara exterior o de cabina.
 
+En la **vista de cabina**, las palancas y el inversor también se manejan arrastrándolos con el mouse (o el dedo): al pasar por
+encima se iluminan; arrastrar hacia abajo es tirar hacia vos. Con las flechas, las palancas se mueven solas para mostrar qué se comanda.
+
 ### Mando (mapeo estándar: Xbox, PlayStation y compatibles)
 
 Gatillo derecho/izquierdo acelerador/freno · stick izquierdo volante · stick derecho horquillas y desplazador · bumpers inclinar ·
@@ -99,14 +102,16 @@ A inversor · B llave · X parada · Y bocina · Select cámara.
 |---|---|
 | Gatillo derecho / izquierdo | Acelerador / freno |
 | Grip sobre la perilla del volante | Girar el volante con la mano (también: stick izquierdo ← →) |
-| Grip sobre una palanca de la consola (derecha) | Tirar o empujar: elevar (roja), inclinar (amarilla), desplazar (celeste) |
-| Stick derecho ↑ ↓ / ← → | Horquillas arriba/abajo / desplazador lateral |
-| Stick izquierdo ↑ ↓ | Inclinar el mástil |
+| Grip sobre una palanca de la consola (derecha) | Tirar hacia vos o empujar. Roja: subir / bajar. Amarilla: inclinar atrás / adelante. Celeste: desplazador lateral. Cuanto más la movés, más rápido; al soltar vuelve al centro |
+| Grip sobre el inversor (a la izquierda del volante) | Empujar: Adelante · centro: Neutro · tirar: Reversa |
 | Presionar el stick derecho | Bocina |
 | A | Inversor: Adelante → Neutro → Reversa |
 | B o grip en la llave | Encender / apagar |
 | X o grip en el hongo rojo | Parada de emergencia |
 | Y | Recentrar la vista en el asiento |
+
+Las horquillas y el mástil **solo se mueven con las palancas**, como en el equipo real: los sticks no comandan la hidráulica.
+Al acercar la mano, la pieza que vas a agarrar se ilumina en azul y el control vibra; cada palanca vibra al llegar al tope.
 
 El escenario se elige en el menú (computadora o celular del visor) y después se entra en VR. Adentro, la visera del techo muestra el
 paso actual y los avisos; la pantalla del tablero, velocidad, altura, inversor y el estado de seguridad. Al terminar o ante una
@@ -115,6 +120,17 @@ infracción crítica, el escenario se reinicia solo a los 9 s y el informe queda
 ### Celular
 
 Botones de acelerador, freno, volante, horquillas, inclinación hacia atrás y bocina; inversor, llave y parada en el panel.
+
+### Dirección, espejos y marcha
+
+- **Dirección:** volante de 4 vueltas de tope a tope (±2 vueltas) y ruedas traseras a 75° como máximo. Las ruedas siguen al volante
+  a 1,1 rad/s como máximo, como una dirección hidráulica: no pegan el giro de golpe. Con la mano en la VR el volante queda donde lo
+  dejás. Con teclado, mando o stick el volante vuelve al centro al soltar y, a velocidad máxima, el tope que se pide baja al 65 %
+  (es una ayuda para el teclado, no un límite físico).
+- **Espejos:** reflejan de verdad. Cada uno se dibuja desde tu ojo reflejado en su plano, así que el reflejo cambia al mover la cabeza.
+  Los laterales son levemente convexos y el central, convexo. Se actualiza uno por cuadro, en rueda.
+- **Marcha:** además de la pantalla del tablero (que queda detrás del volante), hay una pantalla en el parante derecho del techo con
+  la marcha (F, N, R), la velocidad y la altura de las horquillas. En la VR la marcha también aparece grande en la visera.
 
 ## Tomar y dejar un pallet
 
