@@ -18,7 +18,12 @@ const DEBUG = new URLSearchParams(location.search).has('debug');
 const L = 1.45;                     // distancia entre ejes
 const V_MAX = 3.0, V_MAX_R = 2.0;   // m/s (≈ 11 km/h adelante, 7 km/h atrás)
 const ACCEL = 1.5, BRAKE = 4.5, ROLL = 0.5;
-const WHEEL_TURNS = 2.5 * Math.PI;  // ± giro del volante (rad) a tope
+const WHEEL_TURNS = 4 * Math.PI;    // ± giro del volante (rad) a tope: 4 vueltas de tope a tope, como un contrapesado real
+const WHEEL_RATE = 6.5;             // rad/s del volante con teclado, mando o stick (≈ 1 vuelta por segundo)
+const STEER_RATE = 1.1;             // rad/s máximos de las ruedas traseras: la dirección hidráulica no es instantánea
+const STEER_ASSIST = 0.35;          // con teclado o stick, a velocidad máxima el tope se reduce un 35 % (ayuda, no límite físico)
+const LEVER_MAX = 0.35;             // recorrido de cada palanca hidráulica (rad) desde el centro
+const LEVER_DEAD = 0.15;            // zona muerta de las palancas (fracción del recorrido)
 const STEER_MAX = 1.30;             // ± giro de las ruedas traseras (rad, ≈ 75°)
 const LIFT_SPEED = 0.42, LOWER_SPEED = 0.50;
 const CARR_MAX = 1.55, INNER_MAX = 1.85;  // elevación libre del carro + carrera del mástil interior
@@ -125,26 +130,90 @@ for (const p of world.pallets) {
 const spawn = E('Spawn_Forklift');
 const palletByName = (n) => world.pallets.find((p) => p.node.name === n) || null;
 
-/* ---------- espejos: cámaras traseras a textura (render-to-texture) ---------- */
-const mirrorCams = parts.mirrors.map((m, i) => {
-  const rt = new THREE.WebGLRenderTarget(i === 2 ? 384 : 256, i === 2 ? 128 : 170, { samples: 0 });
-  const cam = new THREE.PerspectiveCamera(i === 2 ? 70 : 42, rt.width / rt.height, 0.1, 60);
-  fk.add(cam);
-  const tex = rt.texture;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.repeat.x = -1;               // imagen espejada
-  tex.offset.x = 1;
-  m.material = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
-  // cada cámara mira hacia atrás desde su espejo (izquierdo y derecho un poco hacia afuera)
-  const pos = new THREE.Vector3();
-  m.getWorldPosition(pos);
-  fk.worldToLocal(pos);
-  cam.position.copy(pos).add(new THREE.Vector3(i === 0 ? 0.05 : i === 1 ? -0.05 : 0, 0.02, 0));
-  const yaw = i === 0 ? Math.PI - 0.12 : i === 1 ? Math.PI + 0.12 : Math.PI;
-  cam.rotation.set(i === 2 ? -0.18 : -0.08, yaw, 0, 'YXZ');
-  return { rt, cam };
-});
+/* ---------- espejos: reflejo real según la posición del ojo ----------
+   Cada espejo se dibuja desde el ojo reflejado en su plano, con un frustum fuera de eje que pasa justo por el borde del espejo,
+   y la imagen se pega con sus propias UV. Así el reflejo cambia al mover la cabeza, como en un espejo de verdad.
+   Los convexos se simulan acercando el punto de vista al espejo: se ve más campo, más chico. */
+function crearEspejo(m, w, h, convexo = 0) {
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 0 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  rt.texture.wrapS = THREE.RepeatWrapping;
+  const cam = new THREE.PerspectiveCamera();
+  cam.matrixAutoUpdate = false;
+  m.material = new THREE.MeshBasicMaterial({ map: rt.texture, toneMapped: false });
+  // ejes U y V de la textura en el marco local del espejo (tangente y bitangente del primer triángulo)
+  const g = m.geometry, P = g.attributes.position, U = g.attributes.uv;
+  const idx = g.index ? [g.index.getX(0), g.index.getX(1), g.index.getX(2)] : [0, 1, 2];
+  const p = idx.map((i) => new THREE.Vector3().fromBufferAttribute(P, i)), uv = idx.map((i) => new THREE.Vector2().fromBufferAttribute(U, i));
+  const e1 = p[1].clone().sub(p[0]), e2 = p[2].clone().sub(p[0]);
+  const du1 = uv[1].x - uv[0].x, dv1 = uv[1].y - uv[0].y, du2 = uv[2].x - uv[0].x, dv2 = uv[2].y - uv[0].y;
+  const r = 1 / (du1 * dv2 - du2 * dv1);
+  const T = e1.clone().multiplyScalar(dv2).sub(e2.clone().multiplyScalar(dv1)).multiplyScalar(r).normalize();
+  const B = e2.clone().multiplyScalar(du1).sub(e1.clone().multiplyScalar(du2)).multiplyScalar(r).normalize();
+  g.computeBoundingBox();
+  const c = g.boundingBox.getCenter(new THREE.Vector3());
+  let t0 = Infinity, t1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (let i = 0; i < P.count; i++) {
+    const q = new THREE.Vector3().fromBufferAttribute(P, i).sub(c);
+    t0 = Math.min(t0, q.dot(T)); t1 = Math.max(t1, q.dot(T)); b0 = Math.min(b0, q.dot(B)); b1 = Math.max(b1, q.dot(B));
+  }
+  return { m, rt, cam, T, B, c, t0, t1, b0, b1, convexo };
+}
+const _mC = new THREE.Vector3(), _mT = new THREE.Vector3(), _mB = new THREE.Vector3(), _mN = new THREE.Vector3(), _mE = new THREE.Vector3();
+const _mX = new THREE.Vector3(), _mY = new THREE.Vector3(), _mZ = new THREE.Vector3(), _mQ = new THREE.Vector3();
+/** Prepara la cámara virtual del espejo para un ojo en `eye` (mundo). Devuelve false si el espejo no se ve desde ahí. */
+function apuntarEspejo(e, eye) {
+  const mw = e.m.matrixWorld;
+  _mC.copy(e.c).applyMatrix4(mw);
+  _mT.copy(e.T).transformDirection(mw); _mB.copy(e.B).transformDirection(mw);
+  _mN.crossVectors(_mT, _mB).normalize();
+  const d0 = _mQ.copy(eye).sub(_mC).dot(_mN);
+  if (d0 < 0) _mN.negate();
+  const d = Math.abs(d0);
+  if (d < 0.02 || eye.distanceTo(_mC) > 12) return false;
+  _mE.copy(eye).addScaledVector(_mN, -2 * d);                       // ojo reflejado detrás del espejo
+  if (e.convexo) _mE.sub(_mC).multiplyScalar(1 - e.convexo).add(_mC);
+  _mZ.copy(_mN).negate();                                            // la cámara mira hacia +N (hacia el lado del ojo)
+  _mY.copy(_mB).addScaledVector(_mZ, -_mB.dot(_mZ)).normalize();
+  _mX.crossVectors(_mY, _mZ);
+  e.cam.matrixWorld.makeBasis(_mX, _mY, _mZ).setPosition(_mE);
+  e.cam.matrixWorldInverse.copy(e.cam.matrixWorld).invert();
+  const near = _mQ.copy(_mC).sub(_mE).dot(_mN);
+  let l = Infinity, rr = -Infinity, bo = Infinity, to = -Infinity;
+  for (const tt of [e.t0, e.t1]) for (const bb of [e.b0, e.b1]) {
+    _mQ.copy(_mC).addScaledVector(_mT, tt).addScaledVector(_mB, bb).sub(_mE);
+    const x = _mQ.dot(_mX), y = _mQ.dot(_mY);
+    l = Math.min(l, x); rr = Math.max(rr, x); bo = Math.min(bo, y); to = Math.max(to, y);
+  }
+  e.cam.projectionMatrix.makePerspective(l, rr, to, bo, near, 45);
+  e.cam.projectionMatrixInverse.copy(e.cam.projectionMatrix).invert();
+  // si la derecha de la cámara va contra el eje U de la textura, se invierte la imagen
+  const flip = _mX.dot(_mT) < 0;
+  e.rt.texture.repeat.x = flip ? -1 : 1; e.rt.texture.offset.x = flip ? 1 : 0;
+  return true;
+}
+/** Orienta un espejo para que, desde el ojo del conductor sentado, refleje un punto de atrás (marco de la raíz).
+ *  La normal del espejo queda en la bisectriz entre la dirección al ojo y la dirección al punto. */
+function orientarEspejo(m, objetivo) {
+  fk.updateMatrixWorld(true);
+  const c = m.getWorldPosition(new THREE.Vector3());
+  const ojo = fk.localToWorld(EYE.clone()), meta = fk.localToWorld(new THREE.Vector3(...objetivo));
+  const n0 = new THREE.Vector3(0, 0, 1);
+  m.geometry.computeVertexNormals();
+  n0.fromBufferAttribute(m.geometry.attributes.normal, 0).transformDirection(m.matrixWorld);
+  if (n0.dot(ojo.clone().sub(c)) < 0) n0.negate();
+  const n1 = ojo.clone().sub(c).normalize().add(meta.sub(c).normalize()).normalize();
+  const qw = new THREE.Quaternion().setFromUnitVectors(n0, n1);
+  const qp = m.parent.getWorldQuaternion(new THREE.Quaternion());
+  m.quaternion.premultiply(qp.clone().invert().multiply(qw).multiply(qp));
+  m.updateMatrixWorld(true);
+}
+// laterales: atrás y hacia afuera, a la altura de una carga; central (convexo): atrás por el medio
+orientarEspejo(parts.mirrors[0], [1.5, 1.0, -7]);
+orientarEspejo(parts.mirrors[1], [-1.5, 1.0, -7]);
+orientarEspejo(parts.mirrors[2], [0, 1.2, -8]);
+// laterales levemente convexos (más campo, como los de un autoelevador); el central, bien convexo
+const espejos = [crearEspejo(parts.mirrors[0], 256, 176, 0.3), crearEspejo(parts.mirrors[1], 256, 176, 0.3), crearEspejo(parts.mirrors[2], 384, 128, 0.55)];
 
 /* ---------- pantalla del tablero y visera con la tarea ---------- */
 function canvasPanel(w, h) {
@@ -167,6 +236,15 @@ visorMesh.position.set(0, 2.0, 0.06);
 visorMesh.rotation.set(0.25, Math.PI, 0);   // mira al conductor (hacia -Z de la raíz) y un poco hacia abajo
 visorMesh.visible = false;
 fk.add(visorMesh);
+// pantalla de marcha bien visible: en el parante derecho del techo, mirando al conductor
+// (la pantalla original del tablero queda detrás del aro y el centro del volante)
+const marcha = canvasPanel(256, 128);
+const marchaMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.075), new THREE.MeshBasicMaterial({ map: marcha.t, toneMapped: false }));
+marchaMesh.name = 'Academia_PantallaMarcha';
+marchaMesh.position.set(-0.40, 1.47, -0.10);
+fk.add(marchaMesh);
+fk.updateMatrixWorld(true);
+marchaMesh.lookAt(fk.localToWorld(EYE.clone()));
 
 /* ---------- marcadores de objetivo ---------- */
 function marker(color) {
@@ -206,7 +284,7 @@ const S = {
   pos: new THREE.Vector3(), yaw: 0, v: 0, wheel: 0, steer: 0,
   carr: 0, inner: 0, tilt: 0, side: 0,
   shuttle: 'N', key: false, estop: false, battery: 100,
-  accel: 0, brake: 0, lever: { lift: 0, tilt: 0, side: 0 },
+  accel: 0, brake: 0, leverAng: { lift: 0, tilt: 0, side: 0 }, leverHeld: { lift: false, tilt: false, side: false }, shuttleAng: 0,
   carried: null, hits: 0, spin: 0,
   aLong: 0, aLat: 0, liftIn: 0, odo: 0, horn: -1e9,
 };
@@ -215,7 +293,7 @@ function resetVehicle() {
   spawn.getWorldPosition(S.pos);
   const q = new THREE.Quaternion(); spawn.getWorldQuaternion(q);
   S.yaw = new THREE.Euler().setFromQuaternion(q, 'YXZ').y;
-  Object.assign(S, { v: 0, wheel: 0, steer: 0, carr: 0, inner: 0, tilt: 0, side: 0, shuttle: 'N', key: false, estop: false, aLong: 0, aLat: 0, odo: 0 });
+  Object.assign(S, { v: 0, wheel: 0, steer: 0, carr: 0, inner: 0, tilt: 0, side: 0, shuttle: 'N', key: false, estop: false, aLong: 0, aLat: 0, odo: 0, shuttleAng: 0 });
   if (S.carried) dropPallet(true);
   applyPose();
 }
@@ -263,12 +341,12 @@ function applyPose() {
   rotLocal(parts.knL, 'y', -S.steer); rotLocal(parts.knR, 'y', -S.steer);
   for (const w of [parts.wFL, parts.wFR]) rotLocal(w, 'x', S.spin / 0.28);
   for (const w of [parts.wRL, parts.wRR]) rotLocal(w, 'x', S.spin / 0.23);
-  rotLocal(parts.levLift, 'x', -S.lever.lift * 0.35);
-  rotLocal(parts.levTilt, 'x', S.lever.tilt * 0.35);
-  rotLocal(parts.levSide, 'x', S.lever.side * 0.35);
+  rotLocal(parts.levLift, 'x', S.leverAng.lift);
+  rotLocal(parts.levTilt, 'x', S.leverAng.tilt);
+  rotLocal(parts.levSide, 'x', S.leverAng.side);
   rotLocal(parts.accel, 'x', S.accel * 0.25);
   rotLocal(parts.brake, 'x', S.brake * 0.25);
-  rotLocal(parts.shuttle, 'x', S.shuttle === 'F' ? 0.3 : S.shuttle === 'R' ? -0.3 : 0);
+  rotLocal(parts.shuttle, 'x', S.shuttleAng);
   rotLocal(parts.key, 'y', S.key ? 1.1 : 0);
   moveLocal(parts.estop, 0, S.estop ? -0.012 : 0, 0);
   fk.updateMatrixWorld(true);
@@ -484,7 +562,7 @@ const hands = [0, 1].map((i) => {
   const grip = renderer.xr.getControllerGrip(i);
   grip.add(ctrlFactory.createControllerModel(grip));
   rig.add(grip);
-  return { grip, side: null, gp: null, prev: {}, hold: null, holdData: null };
+  return { grip, side: null, gp: null, prev: {}, hold: null, hover: null };
 });
 let hapticsOn = true;
 function haptic(intensity, ms) {
@@ -492,16 +570,70 @@ function haptic(intensity, ms) {
   if (!s || !hapticsOn) return;
   for (const src of s.inputSources) src.gamepad?.hapticActuators?.[0]?.pulse?.(intensity, ms);
 }
+/* ---------- mandos que se agarran con la mano (VR) o se arrastran con el mouse (cabina) ---------- */
+// Punto de agarre de una pieza: su punto más alto en reposo, guardado en el marco local de la pieza.
+function puntoAlto(node) {
+  node.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(node);
+  return node.worldToLocal(new THREE.Vector3((b.min.x + b.max.x) / 2, b.max.y, (b.min.z + b.max.z) / 2));
+}
+// Sentido «hacia el conductor» de cada bisagra (X local): +1 si girar positivo lleva la punta hacia -Z de la raíz.
+function sentidoTirar(node, punta) {
+  const r = rest.get(node);
+  const z = (ang) => { node.quaternion.copy(r.q).multiply(_q.setFromAxisAngle(AX.x, ang)); node.updateMatrixWorld(true); return fk.worldToLocal(node.localToWorld(punta.clone())).z; };
+  const s = z(0.1) < z(-0.1) ? 1 : -1;
+  node.quaternion.copy(r.q); node.updateMatrixWorld(true);
+  return s;
+}
+const PALANCAS = ['lift', 'tilt', 'side'].map((k) => {
+  const node = { lift: parts.levLift, tilt: parts.levTilt, side: parts.levSide }[k];
+  const punta = puntoAlto(node);
+  return { k, node, punta, tirar: sentidoTirar(node, punta) };
+});
+const INVERSOR = (() => { const punta = puntoAlto(parts.shuttle); return { node: parts.shuttle, punta, adelante: -sentidoTirar(parts.shuttle, punta) }; })();
+// Ángulo de la mano alrededor de la bisagra X de una pieza, en su marco de reposo
+function anguloBisagra(node, handWorld) {
+  const r = rest.get(node);
+  const p = node.parent.worldToLocal(handWorld.clone()).sub(r.p).applyQuaternion(r.q.clone().invert());
+  return Math.atan2(p.z, p.y);
+}
+/** Fracción «tirada hacia el conductor» de una palanca (−1 empujada … +1 tirada), con zona muerta y respuesta progresiva. */
+function tiron(pal) {
+  const f = THREE.MathUtils.clamp((S.leverAng[pal.k] * pal.tirar) / LEVER_MAX, -1, 1);
+  const a = Math.max(0, Math.abs(f) - LEVER_DEAD) / (1 - LEVER_DEAD);
+  return Math.sign(f) * a ** 1.4;
+}
+// resaltado al acercar la mano o el puntero (emisivo) en materiales propios de cada pieza
+const resaltables = new Map();
+function prepararResaltado(node) {
+  const mats = [];
+  node.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map((m) => m.clone()) : o.material.clone(); (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.emissive) mats.push(m); }); } });
+  resaltables.set(node, { mats, on: false });
+}
+for (const n of [parts.levLift, parts.levTilt, parts.levSide, parts.shuttle, parts.knob, parts.key, parts.estop]) prepararResaltado(n);
+function resaltar(nodes) {
+  for (const [n, r] of resaltables) {
+    const on = nodes.has(n);
+    if (on === r.on) continue;
+    r.on = on;
+    for (const m of r.mats) { m.emissive.setHex(on ? 0x3a6cff : 0x000000); m.emissiveIntensity = on ? 0.9 : 1; }
+  }
+}
 const GRAB = () => [
-  { id: 'volante', node: parts.knob, r: 0.13 },
+  { id: 'volante', node: parts.knob, r: 0.12 },
   { id: 'volante', node: parts.wheel, r: 0.20 },
-  { id: 'lift', node: parts.levLift, r: 0.07, top: 0.11 },
-  { id: 'tilt', node: parts.levTilt, r: 0.07, top: 0.11 },
-  { id: 'side', node: parts.levSide, r: 0.07, top: 0.11 },
-  { id: 'llave', node: parts.key, r: 0.07 },
-  { id: 'parada', node: parts.estop, r: 0.08 },
+  ...PALANCAS.map((pl) => ({ id: pl.k, node: pl.node, punta: pl.punta, r: 0.09, resalta: pl.node })),
+  { id: 'inversor', node: parts.shuttle, punta: INVERSOR.punta, r: 0.09, resalta: parts.shuttle },
+  { id: 'llave', node: parts.key, r: 0.07, resalta: parts.key },
+  { id: 'parada', node: parts.estop, r: 0.08, resalta: parts.estop },
 ];
 const _p = new THREE.Vector3(), _a = new THREE.Vector3();
+function puntoDeAgarre(g, out) { return g.punta ? g.node.localToWorld(out.copy(g.punta)) : g.node.getWorldPosition(out); }
+function masCercano(handPos) {
+  let best = null, bd = 1e9;
+  for (const g of GRAB()) { const d = puntoDeAgarre(g, _p).distanceTo(handPos); if (d < g.r && d < bd) { best = g; bd = d; } }
+  return best;
+}
 function wheelAngleOf(handWorld) {
   // ángulo de la mano alrededor del eje de la columna, en el plano del volante
   const inv = parts.wheel.parent.matrixWorld.clone().invert();
@@ -510,10 +642,36 @@ function wheelAngleOf(handWorld) {
   p.applyQuaternion(q);       // marco de reposo del volante: eje en Y
   return Math.atan2(p.x, p.z);
 }
+/** Empieza a sostener un mando: devuelve los datos del agarre o null si es un botón (llave o parada). */
+function agarrar(g, anguloMano) {
+  if (g.id === 'llave') { toggleKey(); return null; }
+  if (g.id === 'parada') { toggleEstop(); return null; }
+  if (g.id === 'volante') return { id: 'volante', last: anguloMano };
+  if (g.id === 'inversor') return { id: 'inversor', off: anguloMano - S.shuttleAng };
+  S.leverHeld[g.id] = true;
+  return { id: g.id, off: anguloMano - S.leverAng[g.id] };
+}
+/** Mueve el mando sostenido con el ángulo actual de la mano (o del arrastre del mouse). */
+function sostener(hd, anguloMano) {
+  if (hd.id === 'volante') return;
+  if (hd.id === 'inversor') {
+    S.shuttleAng = THREE.MathUtils.clamp(anguloMano - hd.off, -0.3, 0.3);
+    const f = (S.shuttleAng * INVERSOR.adelante) / 0.3;
+    const quiere = f > 0.55 ? 'F' : f < -0.55 ? 'R' : 'N';
+    if (quiere !== S.shuttle) { const antes = S.shuttle; setShuttle(quiere); if (S.shuttle !== antes) haptic(0.4, 40); }
+    return;
+  }
+  const a = THREE.MathUtils.clamp(anguloMano - hd.off, -LEVER_MAX, LEVER_MAX);
+  if (Math.abs(a) >= LEVER_MAX && Math.abs(S.leverAng[hd.id]) < LEVER_MAX) haptic(0.25, 25);   // tope de la palanca
+  S.leverAng[hd.id] = a;
+}
+function soltar(hd) { if (hd && hd.id in S.leverHeld) S.leverHeld[hd.id] = false; }
+const heldShuttle = () => hands.some((h) => h.hold?.id === 'inversor') || arrastre?.m.id === 'inversor';
 function updateHands() {
   const session = renderer.xr.getSession();
   if (!session) return;
   const srcs = [...session.inputSources];
+  const cerca = new Set();
   for (const [i, h] of hands.entries()) {
     const src = srcs.find((s, k) => k === i) || null;
     h.side = src?.handedness; h.gp = src?.gamepad || null;
@@ -525,51 +683,40 @@ function updateHands() {
     // gatillos: acelerador (derecho) y freno (izquierdo)
     const trig = gp.buttons[0]?.value || 0;
     if (h.side === 'right') xr.accel = trig; else xr.brake = trig;
-    // sticks
-    const ax = gp.axes[2] || 0, ay = gp.axes[3] || 0;
-    if (h.side === 'left') { xr.steer = Math.abs(ax) > 0.15 ? ax : 0; xr.tilt = Math.abs(ay) > 0.3 ? -ay : 0; }
-    else { xr.lift = Math.abs(ay) > 0.2 ? -ay : 0; xr.side = Math.abs(ax) > 0.3 ? -ax : 0; }
+    // stick izquierdo ← →: volante (alternativa al agarre). La hidráulica se maneja solo con las palancas.
+    const ax = gp.axes[2] || 0;
+    if (h.side === 'left') xr.steer = Math.abs(ax) > 0.15 ? ax : 0;
     // botones: A (4) inversor · B (5) llave · X (4 izq) parada · Y (5 izq) recentrar · stick derecho presionado (3): bocina
-    // A: Adelante → Neutro → Reversa → Neutro → Adelante…
     if (h.side === 'right' && flank(4)) setShuttle(S.shuttle !== 'N' ? 'N' : lastDir === 'F' ? 'R' : 'F');
     if (h.side === 'right' && flank(5)) toggleKey();
     if (h.side === 'right' && flank(3)) honk();
     if (h.side === 'left' && flank(4)) toggleEstop();
     if (h.side === 'left' && flank(5)) calibrate();
-    // grip: agarrar el control más cercano
-    if (flank(1) && !h.hold) {
-      let best = null, bd = 1e9;
-      for (const g of GRAB()) {
-        g.node.getWorldPosition(_p);
-        if (g.top) _p.add(_a.set(0, g.top, 0));
-        const d = _p.distanceTo(handPos);
-        if (d < g.r && d < bd) { best = g; bd = d; }
+    // grip: agarrar el mando más cercano a la mano
+    if (!h.hold) {
+      const g = masCercano(handPos);
+      if (g?.resalta) cerca.add(g.resalta);
+      if (g && g !== h.hover) haptic(0.08, 15);
+      h.hover = g;
+      if (g && flank(1)) {
+        const ang = g.id === 'volante' ? wheelAngleOf(handPos) : g.id === 'llave' || g.id === 'parada' ? 0 : anguloBisagra(g.node, handPos);
+        h.hold = agarrar(g, ang);
+        haptic(0.25, 30);
       }
-      if (best) {
-        h.hold = best.id;
-        if (best.id === 'volante') h.holdData = { last: wheelAngleOf(handPos) };
-        else if (best.id === 'llave') { toggleKey(); h.hold = null; }
-        else if (best.id === 'parada') { toggleEstop(); h.hold = null; }
-        else h.holdData = { start: fk.worldToLocal(handPos.clone()) };
-        haptic(0.2, 30);
-      }
-    }
-    if (!b(1) && h.hold) { if (h.hold in S.lever) S.lever[h.hold] = 0; h.hold = null; }
-    if (h.hold === 'volante') {
+    } else if (h.hold.id !== 'volante') cerca.add({ lift: parts.levLift, tilt: parts.levTilt, side: parts.levSide, inversor: parts.shuttle }[h.hold.id]);
+    if (!b(1) && h.hold) { soltar(h.hold); h.hold = null; }
+    if (h.hold?.id === 'volante') {
       const a = wheelAngleOf(handPos);
-      let d = a - h.holdData.last; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+      let d = a - h.hold.last; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
       S.wheel = THREE.MathUtils.clamp(S.wheel + d, -WHEEL_TURNS, WHEEL_TURNS);
-      h.holdData.last = a;
+      h.hold.last = a;
       xr.wheelHeld = true;
-    } else if (h.hold in S.lever) {
-      const now = fk.worldToLocal(handPos.clone());
-      // tirar hacia el conductor (-Z de la raíz) = subir / inclinar atrás / desplazar a la izquierda
-      S.lever[h.hold] = THREE.MathUtils.clamp(-(now.z - h.holdData.start.z) / 0.06, -1, 1);
-    }
+    } else if (h.hold) sostener(h.hold, anguloBisagra(parts[{ lift: 'levLift', tilt: 'levTilt', side: 'levSide', inversor: 'shuttle' }[h.hold.id]], handPos));
     for (const n of [0, 1, 3, 4, 5]) h.prev[n] = b(n);
   }
+  resaltar(cerca);
 }
-const xr = { accel: 0, brake: 0, steer: 0, lift: 0, tilt: 0, side: 0, wheelHeld: false };
+const xr = { accel: 0, brake: 0, steer: 0, wheelHeld: false };
 let lastDir = 'F';
 function calibrate() {
   // ubica la cabeza del usuario en el asiento del autoelevador, mirando hacia adelante (+Z de la raíz)
@@ -590,19 +737,42 @@ function step(dt) {
   let accel = Math.max(k('KeyW'), touch.acc, xr.accel, pad.accel, auto.accel);
   let brake = Math.max(k('KeyS'), k('Space'), touch.brk, xr.brake, pad.brake, auto.brake);
   const steerIn = (k('KeyA') + touch.left) - (k('KeyD') + touch.right) + xr.steer * -1 + pad.steer + auto.steer;
-  const liftIn = (k('ArrowUp') + touch.up) - (k('ArrowDown') + touch.down) + xr.lift + S.lever.lift + pad.lift + auto.lift;
-  const tiltIn = k('KeyE') - k('KeyQ') + (touch.tf - touch.tb) + xr.tilt + S.lever.tilt + pad.tilt + auto.tilt;
-  const sideIn = k('ArrowLeft') - k('ArrowRight') + xr.side + S.lever.side + pad.side + auto.side;
+  // hidráulica: teclado, botones táctiles, mando y pruebas; más las palancas que se estén sosteniendo con la mano o el mouse
+  const kLift = (k('ArrowUp') + touch.up) - (k('ArrowDown') + touch.down) + pad.lift + auto.lift;
+  const kTilt = k('KeyE') - k('KeyQ') + (touch.tf - touch.tb) + pad.tilt + auto.tilt;
+  const kSide = k('ArrowLeft') - k('ArrowRight') + pad.side + auto.side;
+  const [pLift, pTilt, pSide] = PALANCAS;
+  const liftIn = kLift + (S.leverHeld.lift ? tiron(pLift) : 0);
+  const tiltIn = kTilt - (S.leverHeld.tilt ? tiron(pTilt) : 0);      // tirar hacia el conductor = inclinar hacia atrás
+  const sideIn = kSide + (S.leverHeld.side ? tiron(pSide) : 0);
+  // las palancas sueltas vuelven al centro con resorte, o acompañan lo que se comanda con el teclado o el mando
+  const objetivo = { lift: THREE.MathUtils.clamp(kLift, -1, 1), tilt: -THREE.MathUtils.clamp(kTilt, -1, 1), side: THREE.MathUtils.clamp(kSide, -1, 1) };
+  for (const pl of PALANCAS) {
+    if (S.leverHeld[pl.k]) continue;
+    const meta = objetivo[pl.k] * pl.tirar * LEVER_MAX * 0.85;
+    S.leverAng[pl.k] += Math.sign(meta - S.leverAng[pl.k]) * Math.min(Math.abs(meta - S.leverAng[pl.k]), 3 * dt);
+  }
+  // el inversor muestra la marcha elegida (salvo que lo esté sosteniendo una mano)
+  if (!heldShuttle()) {
+    const meta = (S.shuttle === 'F' ? 0.3 : S.shuttle === 'R' ? -0.3 : 0) * INVERSOR.adelante;
+    S.shuttleAng += Math.sign(meta - S.shuttleAng) * Math.min(Math.abs(meta - S.shuttleAng), 3 * dt);
+  }
   if (!S.key || S.estop || ctl.bloqueado) accel = 0;
   if (ctl.bloqueado) brake = 1;
   S.accel += (accel - S.accel) * Math.min(1, dt * 10);
   S.brake += (brake - S.brake) * Math.min(1, dt * 10);
 
-  // volante (si no lo agarra la mano): más rápido a baja velocidad, como un operador que maniobra
-  const steerRate = 3.2 * (1.25 - 0.4 * Math.min(1, Math.abs(S.v) / V_MAX));
-  if (!xr.wheelHeld) S.wheel = THREE.MathUtils.clamp(S.wheel + THREE.MathUtils.clamp(steerIn, -1, 1) * steerRate * dt, -WHEEL_TURNS, WHEEL_TURNS);
+  // volante: con la mano (VR) se mueve directo; con teclado, mando o stick va hacia la posición pedida y vuelve al
+  // centro al soltar. A más velocidad, el tope que se pide con el teclado es menor (ayuda al manejo, documentada).
+  if (!xr.wheelHeld) {
+    const tope = 1 - STEER_ASSIST * Math.min(1, Math.abs(S.v) / V_MAX);
+    const meta = THREE.MathUtils.clamp(steerIn, -1, 1) * WHEEL_TURNS * tope;
+    S.wheel += Math.sign(meta - S.wheel) * Math.min(Math.abs(meta - S.wheel), WHEEL_RATE * dt);
+  }
   xr.wheelHeld = false;
-  S.steer = (S.wheel / WHEEL_TURNS) * STEER_MAX;
+  // ruedas traseras: siguen al volante con la velocidad máxima de la dirección hidráulica
+  const steerMeta = (S.wheel / WHEEL_TURNS) * STEER_MAX;
+  S.steer += Math.sign(steerMeta - S.steer) * Math.min(Math.abs(steerMeta - S.steer), STEER_RATE * dt);
 
   // tracción con masa: la carga reduce la aceleración y alarga la frenada
   const mL = S.carried ? S.carried.kg : 0;
@@ -721,18 +891,39 @@ function drawDash() {
   g.globalAlpha = 1;
   dash.t.needsUpdate = true;
 }
+const COLOR_MARCHA = { F: '#34c759', N: '#ffd60a', R: '#ff453a' };
+function drawMarcha() {
+  const { g, c } = marcha;
+  g.fillStyle = '#05080b'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#2a3646'; g.lineWidth = 6; g.strokeRect(3, 3, c.width - 6, c.height - 6);
+  g.globalAlpha = S.key ? 1 : 0.35;
+  g.fillStyle = COLOR_MARCHA[S.shuttle]; g.font = '900 104px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(S.shuttle, 62, 68);
+  g.fillStyle = '#f2f6fa'; g.font = '800 54px system-ui'; g.textAlign = 'right';
+  g.fillText((Math.abs(S.v) * 3.6).toFixed(1).replace('.', ','), 244, 50);
+  g.fillStyle = '#9fb3c8'; g.font = '600 22px system-ui'; g.fillText('km/h', 244, 84);
+  g.fillText(`↕ ${forkHeight().toFixed(2).replace('.', ',')} m`, 244, 112);
+  g.globalAlpha = 1;
+  marcha.t.needsUpdate = true;
+}
 function drawVisor() {
   const { g, c } = visor;
   g.clearRect(0, 0, c.width, c.height);
   g.fillStyle = 'rgba(12,20,32,.78)';
   roundRect(g, 4, 4, c.width - 8, c.height - 8, 34); g.fill();
   const v = motor.visorTexto ? motor.visorTexto() : { sub: 'AUTOELEVADOR ACADEMY', titulo: 'Conducción libre', texto: '' };
+  // marcha bien grande a la derecha de la visera
+  g.fillStyle = COLOR_MARCHA[S.shuttle]; g.globalAlpha = S.key ? 1 : 0.4;
+  g.beginPath(); g.arc(c.width - 100, c.height / 2, 72, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#0b1018'; g.font = '900 96px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(S.shuttle, c.width - 100, c.height / 2 + 4);
+  g.globalAlpha = 1; g.textAlign = 'left';
   g.fillStyle = '#7cc4ff'; g.font = '700 30px system-ui'; g.textBaseline = 'top';
-  g.fillText(v.sub, 36, 26);
-  g.fillStyle = '#fff'; g.font = '700 46px system-ui'; g.fillText(v.titulo, 36, 66);
-  if (lastMsg && performance.now() - lastMsg.t < 3500) { g.fillStyle = '#ffd60a'; g.font = '700 30px system-ui'; wrap(g, lastMsg.msg, 36, 128, c.width - 72, 34, 2); visor.t.needsUpdate = true; return; }
+  g.fillText(v.sub, 36, 26, c.width - 250);
+  g.fillStyle = '#fff'; g.font = '700 46px system-ui'; g.fillText(v.titulo, 36, 66, c.width - 250);
+  if (lastMsg && performance.now() - lastMsg.t < 3500) { g.fillStyle = '#ffd60a'; g.font = '700 30px system-ui'; wrap(g, lastMsg.msg, 36, 128, c.width - 250, 34, 2); visor.t.needsUpdate = true; return; }
   g.fillStyle = '#c9d6e3'; g.font = '500 28px system-ui';
-  wrap(g, v.texto || '', 36, 124, c.width - 72, 34, 2);
+  wrap(g, v.texto || '', 36, 124, c.width - 250, 34, 2);
   visor.t.needsUpdate = true;
 }
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
@@ -780,7 +971,33 @@ function toggleCam() {
 }
 function setCamMode(m) { if (m !== camMode) toggleCam(); }
 const look = { yaw: 0, pitch: -0.12, drag: null };
-canvas.addEventListener('pointerdown', (e) => { if (camMode === 'cabina') look.drag = { x: e.clientX, y: e.clientY, yaw: look.yaw, pitch: look.pitch }; });
+const rayo = new THREE.Raycaster(), _ndc = new THREE.Vector2();
+const MANDOS_MOUSE = [...PALANCAS.map((pl) => ({ id: pl.k, node: pl.node, sentido: pl.tirar })), { id: 'inversor', node: parts.shuttle, sentido: -INVERSOR.adelante }];
+function mandoBajoPuntero(e) {
+  _ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  rayo.setFromCamera(_ndc, camera);
+  const hits = rayo.intersectObjects(MANDOS_MOUSE.map((m) => m.node), true);
+  if (!hits.length) return null;
+  return MANDOS_MOUSE.find((m) => { let o = hits[0].object; while (o) { if (o === m.node) return true; o = o.parent; } return false; });
+}
+let arrastre = null;   // palanca o inversor tomado con el mouse (o el dedo) en la vista de cabina
+canvas.addEventListener('pointerdown', (e) => {
+  if (camMode !== 'cabina' || ctl.pausado) return;
+  const m = mandoBajoPuntero(e);
+  if (m) {
+    // arrastrar hacia abajo = tirar hacia el conductor
+    const ang0 = m.id === 'inversor' ? S.shuttleAng : S.leverAng[m.id];
+    arrastre = { m, y0: e.clientY, ang0, hd: agarrar({ id: m.id }, ang0) };
+    canvas.setPointerCapture?.(e.pointerId);
+    return;
+  }
+  look.drag = { x: e.clientX, y: e.clientY, yaw: look.yaw, pitch: look.pitch };
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (arrastre) { sostener(arrastre.hd, arrastre.ang0 + ((e.clientY - arrastre.y0) / 90) * LEVER_MAX * arrastre.m.sentido); return; }
+  if (camMode === 'cabina' && !look.drag) { const m = mandoBajoPuntero(e); resaltar(m ? new Set([m.node]) : new Set()); canvas.style.cursor = m ? 'grab' : ''; }
+});
+addEventListener('pointerup', () => { if (arrastre) { soltar(arrastre.hd); arrastre = null; resaltar(new Set()); } });
 addEventListener('pointerup', () => { look.drag = null; });
 addEventListener('pointermove', (e) => {
   if (!look.drag) return;
@@ -820,12 +1037,14 @@ function frameCamera(dist = 7.5, alto = 4.2, lado = 0.6) {
   camTarget.copy(target); orbit.target.copy(target); orbit.update();
 }
 
-/* ---------- espejos ---------- */
+/* ---------- espejos (uno por cuadro, en rueda: cada espejo se actualiza a un tercio de la frecuencia) ---------- */
 let mirrorTick = 0;
+const _eye = new THREE.Vector3();
 function renderMirrors() {
   mirrorTick++;
-  const i = mirrorTick % 3;
-  const { rt, cam } = mirrorCams[i];
+  const e = espejos[mirrorTick % 3];
+  camera.getWorldPosition(_eye);
+  if (!apuntarEspejo(e, _eye)) return;
   const xrOn = renderer.xr.enabled;
   renderer.xr.enabled = false;
   const prevRT = renderer.getRenderTarget();
@@ -833,8 +1052,8 @@ function renderMirrors() {
   visorMesh.visible = false;
   // los espejos no se dibujan a sí mismos (evita el «feedback loop» entre la textura y el render target)
   for (const m of parts.mirrors) m.visible = false;
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, cam);
+  renderer.setRenderTarget(e.rt);
+  renderer.render(scene, e.cam);
   renderer.setRenderTarget(prevRT);
   for (const m of parts.mirrors) m.visible = true;
   visorMesh.visible = visorVis;
@@ -965,11 +1184,11 @@ renderer.setAnimationLoop((t) => {
   academia.cuadro(dt, t / 1000);
   animateMarkers(t / 1000);
   uiTick += dt;
-  if (uiTick > 0.2) { uiTick = 0; drawDash(); if (renderer.xr.isPresenting) drawVisor(); else updatePanel(); }
+  if (uiTick > 0.2) { uiTick = 0; drawDash(); drawMarcha(); if (renderer.xr.isPresenting) drawVisor(); else updatePanel(); }
   renderMirrors();
   if (renderer.xr.isPresenting) visorMesh.visible = true;
   else updateDesktopCamera();
   renderer.render(scene, camera);
 });
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
-if (DEBUG) Object.assign(window, { __ae: { ...motor, academia, renderOnce() { renderMirrors(); updateDesktopCamera(); renderer.render(scene, camera); }, pause() { renderer.setAnimationLoop(null); }, drawDash, step, tryPick, get taskIdx() { return academia.pasoIdx; } } });
+if (DEBUG) Object.assign(window, { __ae: { ...motor, academia, espejos, apuntarEspejo, agarrar, sostener, soltar, PALANCAS, INVERSOR, look, marchaMesh, LEVER_MAX, STEER_MAX, WHEEL_TURNS, renderOnce() { renderMirrors(); updateDesktopCamera(); renderer.render(scene, camera); }, pause() { renderer.setAnimationLoop(null); }, drawDash, step, tryPick, get taskIdx() { return academia.pasoIdx; } } });
