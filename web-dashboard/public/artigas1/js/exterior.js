@@ -71,6 +71,27 @@ export function tramosLibres(z0, z1, obstaculos) {
   if (z1 > z + 0.01) out.push([z, z1]);
   return out;
 }
+/**
+ * Sitio de trabajo del ala solar (misión de cambio de la unidad de conmutación, js/mision-ala.js), sobre la viga
+ * dorsal, entre el mástil de las alas (z = -6,8) y la antena fija (z = -3,2):
+ *  - el brazo robótico, con su base sobre la viga;
+ *  - el puesto de la unidad (UCP), junto al mástil, donde está la que falló;
+ *  - un soporte temporal, donde el astronauta deja la unidad que sacó;
+ *  - la plataforma de repuestos, del lado de babor, con un lugar para el repuesto y otro para el retorno.
+ * Las posiciones son del centro de la unidad apoyada (mide 0,30 × 0,22 × 0,36 m, con el lado largo en Z).
+ */
+export const SITIO_ALA = Object.freeze({
+  base: new THREE.Vector3(0, 2.40, -4.55),            // fuera del barrido del ala (radio 1,9 m alrededor del mástil) y por encima de los conductos
+  puesto: new THREE.Vector3(0, 2.56, -6.2),
+  soporte: new THREE.Vector3(0, 2.56, -5.72),
+  repuesto: new THREE.Vector3(-0.9, 2.51, -4.38),
+  retorno: new THREE.Vector3(-0.9, 2.51, -3.92),
+  entrega: new THREE.Vector3(0.5, 3.15, -5.75),       // por encima del camino de pasamanos: el astronauta la alcanza estirando el brazo
+  camaraMastil: new THREE.Vector3(0.17, 2.8, -6.86),
+});
+/** Medidas de la unidad de conmutación (UCP): ancho en X, alto en Y, largo en Z. */
+export const UCP = Object.freeze({ ancho: 0.30, alto: 0.22, largo: 0.36, masa: 46 });
+
 /** Antena secundaria: en la punta de un brazo que sale de la tapa del fondo de Tacuarembó (z = 6,86). */
 const BASE_ANTENA_FONDO = new THREE.Vector3(0.9, 1.2, 7.55);
 /** Borde del casco abierto del Nodo y base del faldón que lo une con la Cúpula (ver faldonCupula). */
@@ -90,8 +111,9 @@ const _e = new THREE.Euler();
 const _c = new THREE.Color();
 const _v = new THREE.Vector3();
 const UNO = new THREE.Vector3(1, 1, 1);
+export { COLOR, TIPO, VIGA_Y };
 
-class Armado {
+export class Armado {
   constructor() { this.partes = []; }
 
   /**
@@ -1083,6 +1105,53 @@ export function crearExterior(sol, colorSol, sombra = null) {
   senalPlana(a, R.no_pisar, marcoPlano(V(0, VIGA_Y + 0.031, -7.15), V(0, 1, 0), V(0, 0, 1)), 0.27, 0.0675);
   caja(-0.14, 2.3, -6.94, 0.14, 2.9, -6.48);
 
+  // ---- sitio de trabajo del ala solar: puesto de la unidad, soporte temporal, plataforma de repuestos y base
+  // del brazo (las piezas que se mueven, en js/brazo.js y js/mision-ala.js)
+  {
+    const S = SITIO_ALA;
+    const placa = (centro, conGuias) => {
+      // placa de interfaz sobre cuatro patas (los conductos de la bandeja pasan por debajo) con guías cónicas
+      const yTope = centro.y - UCP.alto / 2;
+      a.caja(UCP.ancho + 0.06, 0.016, UCP.largo + 0.06, COLOR.aluminio, [centro.x, yTope - 0.008, centro.z], [0, 0, 0], TIPO.metal);
+      for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const x = centro.x + dx * (UCP.ancho / 2 + 0.01), z = centro.z + dz * (UCP.largo / 2 + 0.01);
+        a.tubo(V(x, yTope - 0.016, z), V(x, Math.min(yTope - 0.016, VIGA_Y + 0.03), z), 0.012, COLOR.acero, 6, TIPO.metal);
+        if (conGuias) a.sumar(new THREE.ConeGeometry(0.016, 0.05, 8), COLOR.amarillo, TIPO.metal, new THREE.Matrix4().makeTranslation(centro.x + dx * (UCP.ancho / 2 + 0.022), yTope + 0.025, centro.z + dz * (UCP.largo / 2 - 0.04)));
+      }
+      // conector de la placa, donde se enchufa el cable de la unidad (del lado del astronauta, +X)
+      a.caja(0.03, 0.06, 0.08, COLOR.oscuro, [centro.x + UCP.ancho / 2 + 0.05, yTope + 0.03, centro.z + 0.06], [0, 0, 0], TIPO.metal);
+      caja(centro.x - UCP.ancho / 2 - 0.04, VIGA_Y, centro.z - UCP.largo / 2 - 0.04, centro.x + UCP.ancho / 2 + 0.04, yTope, centro.z + UCP.largo / 2 + 0.04);
+    };
+    placa(S.puesto, true);
+    placa(S.soporte, true);
+    // mazo de cables del puesto a la caja de la junta del mástil
+    a.tubo(V(0.16, 2.47, -6.14), V(0.16, 2.47, -6.42), 0.014, COLOR.oscuro, 6, TIPO.metal);
+    a.tubo(V(0.16, 2.47, -6.42), V(0.11, 2.6, -6.48), 0.014, COLOR.oscuro, 6, TIPO.metal);
+    senalPlana(a, R.no_pisar, marcoPlano(V(0, VIGA_Y + 0.031, -5.45), V(0, 1, 0), V(0, 0, 1)), 0.27, 0.0675);
+    // plataforma de repuestos (babor): bandeja con dos lugares, baranda y puntales al casco de Rivera
+    const yP = S.repuesto.y - UCP.alto / 2;
+    a.caja(0.5, 0.03, 1.02, COLOR.gris, [-0.9, yP - 0.015, -4.15], [0, 0, 0], TIPO.metal);
+    for (const z of [S.repuesto.z, S.retorno.z]) {
+      a.caja(UCP.ancho + 0.05, 0.006, UCP.largo + 0.05, COLOR.aluminio, [-0.9, yP + 0.003, z], [0, 0, 0], TIPO.metal);
+      for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) a.sumar(new THREE.ConeGeometry(0.016, 0.05, 8), COLOR.amarillo, TIPO.metal, new THREE.Matrix4().makeTranslation(-0.9 + dx * (UCP.ancho / 2 + 0.022), yP + 0.025, z + dz * (UCP.largo / 2 - 0.04)));
+    }
+    for (const z of [-4.62, -3.68]) {
+      for (const x of [-1.1, -0.7]) a.tubo(V(x, yP - 0.03, z), V(x * 0.92, Math.sqrt(2.1 * 2.1 - (x * 0.92) ** 2) - 0.02, z), 0.018, COLOR.acero, 6, TIPO.metal);
+      a.tubo(V(-0.66, yP - 0.02, z), V(-0.16, VIGA_Y - 0.06, z), 0.016, COLOR.acero, 6, TIPO.metal);      // a la viga
+    }
+    a.tubo(V(-1.16, yP + 0.08, -4.64), V(-1.16, yP + 0.08, -3.66), 0.012, COLOR.amarillo, 6, TIPO.metal);   // baranda
+    for (const z of [-4.64, -3.66]) a.tubo(V(-1.16, yP, z), V(-1.16, yP + 0.08, z), 0.012, COLOR.amarillo, 6, TIPO.metal);
+    caja(-1.17, yP - 0.04, -4.66, -0.63, yP, -3.64);
+    // base del brazo: brida sobre la viga con su caja de electrónica
+    a.disco(0.16, 0.03, COLOR.gris, V(S.base.x, S.base.y + 0.015, S.base.z), V(0, 1, 0), 18, TIPO.metal);
+    a.caja(0.12, 0.08, 0.1, COLOR.oscuro, [0.226, VIGA_Y - 0.03, S.base.z], [0, 0, 0], TIPO.metal);
+    for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) a.tubo(V(dx * 0.135, S.base.y, S.base.z + dz * 0.11), V(dx * 0.135, VIGA_Y + 0.03, S.base.z + dz * 0.11), 0.012, COLOR.acero, 6, TIPO.metal);
+    // cámara del mástil, que mira el sitio de trabajo (la usa la estación robótica de la Cúpula)
+    a.tubo(V(0.11, 2.8, -6.86), V(S.camaraMastil.x, S.camaraMastil.y, S.camaraMastil.z), 0.012, COLOR.acero, 5, TIPO.metal);
+    a.caja(0.07, 0.06, 0.1, COLOR.blanco, [S.camaraMastil.x + 0.02, S.camaraMastil.y, S.camaraMastil.z + 0.03], [0, 0, 0], TIPO.metal);
+    a.sumar(new THREE.CircleGeometry(0.02, 10), COLOR.vidrio, TIPO.vidrio, new THREE.Matrix4().makeTranslation(S.camaraMastil.x + 0.02, S.camaraMastil.y, S.camaraMastil.z + 0.081));
+  }
+
   // ---- radiadores de Tacuarembó: cuatro hojas en acordeón a cada lado, con marcos, bisagras y líneas de fluido
   for (const s of [-1, 1]) {
     a.tubo(V(s * 2.0, 0.55, 5.2), V(s * 2.45, 0.55, 5.2), 0.06, COLOR.gris, 10, TIPO.metal);
@@ -1277,6 +1346,29 @@ export function crearExterior(sol, colorSol, sombra = null) {
 }
 
 /** Orienta las alas solares: giran sobre su mástil hasta que las celdas miran al sol y lo siguen despacio. */
+/** Ángulo del ala estacionada: el plano queda de canto a la viga (a lo largo de X), lejos del brazo. */
+export const ANGULO_ESTACIONADO = 0;
+
+/**
+ * ¿Toca un punto el ala solar? Con el ala trabada, contra su plano real; girando, contra todo lo que barre.
+ * @param {THREE.Vector3} p @param {SolarPanelController} paneles @returns {string}
+ */
+export function tocaAla(p, paneles, margen = 0.1) {
+  for (const s of [1, -1]) {
+    const ly = (p.y - s * 2.86) * s;                  // altura dentro del ala (las dos crecen hacia afuera)
+    if (ly < 0.6 - margen || ly > 7.4 + margen) continue;
+    const dx = p.x, dz = p.z + 6.8;
+    if (!paneles.bloqueada) {
+      if (Math.hypot(dx, dz) < 1.9 + margen) return 'barrido del ala solar (trabala antes)';
+      continue;
+    }
+    const c = Math.cos(paneles.angulo), sn = Math.sin(paneles.angulo);
+    const lx = dx * c - dz * sn, lz = dx * sn + dz * c;  // al marco del ala (giro sobre Y)
+    if (Math.abs(lx) < 1.9 + margen && Math.abs(lz) < 0.05 + margen) return 'ala solar';
+  }
+  return '';
+}
+
 export class SolarPanelController {
   /** @param {THREE.Object3D[]} alas @param {THREE.Vector3} sol */
   constructor(alas, sol) {
@@ -1285,6 +1377,10 @@ export class SolarPanelController {
     this.angulo = this.objetivo - 0.9;            // arrancan desalineadas: se ve la maniobra
     this.velocidad = THREE.MathUtils.degToRad(2.2);
     this._tiempo = 0;
+    /** Bloqueada para un trabajo (misión del ala): no gira ni sigue al sol. */
+    this.bloqueada = false;
+    this.destinoEstacion = null;
+    this.alEstacionar = null;
     this._aplicar();
   }
 
@@ -1298,8 +1394,46 @@ export class SolarPanelController {
     this.objetivo = angulo;
   }
 
+  /**
+   * Lleva el ala a la posición de estacionamiento (de canto a la viga, lejos del brazo) y la traba al llegar.
+   * Es lo que se hace antes de trabajar cerca: un ala que gira barre 1,9 m alrededor del mástil.
+   * @param {() => void} [alLlegar]
+   */
+  estacionar(alLlegar = null) {
+    // el plano del ala es el mismo girado 180°: se elige el estacionamiento más cercano
+    this.destinoEstacion = Math.round((this.angulo - ANGULO_ESTACIONADO) / Math.PI) * Math.PI + ANGULO_ESTACIONADO;
+    this.alEstacionar = alLlegar;
+    this.bloqueada = false;
+  }
+
+  /** ¿Está yendo a estacionarse? */
+  get estacionando() { return this.destinoEstacion !== null && this.destinoEstacion !== undefined; }
+
+  /** Suelta la traba: vuelve a seguir al sol. */
+  liberar() {
+    this.destinoEstacion = null;
+    this.alEstacionar = null;
+    this.bloqueada = false;
+  }
+
   actualizar(dt) {
     this._tiempo += dt;
+    if (this.bloqueada) return;
+    if (this.estacionando) {
+      const d = this.destinoEstacion - this.angulo;
+      const paso = THREE.MathUtils.degToRad(6) * dt;           // motor de la junta a velocidad de maniobra
+      this.angulo += THREE.MathUtils.clamp(d, -paso, paso);
+      this._aplicar();
+      if (Math.abs(d) <= paso) {
+        this.angulo = this.destinoEstacion;
+        this.destinoEstacion = null;
+        this.bloqueada = true;
+        const cb = this.alEstacionar;
+        this.alEstacionar = null;
+        if (cb) cb();
+      }
+      return;
+    }
     // seguimiento: el objetivo se corre apenas con la órbita
     const meta = this.objetivo + Math.sin(this._tiempo * 0.05) * 0.035;
     const d = meta - this.angulo;

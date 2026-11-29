@@ -618,7 +618,7 @@ async () => {
     h.grip(0); pasos(2);
     return c.datos.hueco === hueco ? '' : 'no quedó en el hueco';
   };
-  ok('gestor: ocho actividades registradas; la caminata espacial arranca bloqueada y el resto disponible', G.lista().length === 8 && E('eva') === 'BLOQUEADA' && ['recepcion', 'almacenamiento', 'inventario', 'mantenimiento', 'balance', 'descarga', 'filtro'].every((x) => E(x) === 'DISPONIBLE'), G.lista().map((a) => `${a.id}:${a.estado}`));
+  ok('gestor: nueve actividades registradas; la caminata espacial y la misión del ala arrancan bloqueadas y el resto disponible', G.lista().length === 9 && E('eva') === 'BLOQUEADA' && ['recepcion', 'almacenamiento', 'inventario', 'mantenimiento', 'balance', 'descarga', 'filtro'].every((x) => E(x) === 'DISPONIBLE') && E('ala_solar') === 'BLOQUEADA', G.lista().map((a) => `${a.id}:${a.estado}`));
   ok('acceso: hay un terminal físico por actividad (nueve paneles; balance, descarga y filtro usan las pantallas del kit)', A.terminales.length === 9 && ['recepcion', 'almacenamiento', 'inventario', 'mantenimiento', 'eva', 'balance', 'descarga', 'filtro'].every((x) => terminal(x)), A.terminales.map((t) => t.nombre));
 
   // ---- RECEPCIÓN: se inicia desde el terminal de Colonia
@@ -770,8 +770,11 @@ async () => {
   ubicar(V(0.05, -1.95, 2.11)); pasos(3);
   ok('exterior: se ve desde la Cúpula', A.navegacion.actual === 'cupula' && X.grupo.visible);
   let tri = 0; X.grupo.traverse((o) => { if (o.isMesh && o.geometry) tri += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
-  let mallas = 0; X.grupo.traverse((o) => { if (o.isMesh) mallas++; });
+  let mallas = 0, mision = 0;
+  const deMision = (o) => { for (let q = o; q; q = q.parent) if (q.userData.mision) return true; return false; };
+  X.grupo.traverse((o) => { if (o.isMesh) { if (deMision(o)) mision++; else mallas++; } });
   ok('exterior: modelo completo en pocas mallas', mallas <= 12 && tri > 5000, `${mallas} mallas, ${Math.round(tri)} triángulos`);
+  ok('exterior: el equipo de la misión del ala (brazo, dos unidades, conector, luz y torquímetro) suma pocas mallas', mision <= 16, `${mision} mallas`);
   ok('exterior: detalle con presupuesto de Quest 2 (entre 20.000 y 60.000 triángulos, sin luces de escena)', tri > 20000 && tri < 60000 && X.material.isShaderMaterial, Math.round(tri));
   const tiposX = new Set(); X.grupo.traverse((o) => { if (o.isMesh && o.geometry.attributes.aTipo) { const t = o.geometry.attributes.aTipo; for (let i = 0; i < t.count; i += 3) tiposX.add(t.getX(i)); } });
   ok('exterior: materiales diferenciados (manta térmica, metal, radiador, vidrio, celdas solares, señales, luces y balizas)', [1, 2, 3, 4, 5, 6, 7, 8].every((t) => tiposX.has(t)), [...tiposX].sort());
@@ -1219,7 +1222,7 @@ async () => {
   const inicios15 = TL.eventos.filter((e) => e.type === 'activity_start' && /variante/.test(e.detail || ''));
   ok('B07: la variante queda en la telemetría (activity_start)', inicios15.length >= 4, inicios15.slice(-2).map((e) => e.detail));
   // B11: la ruta existe y la tablet nombra la siguiente
-  ok('B11: el gestor tiene la ruta sugerida de las ocho actividades', G.ruta.length === 8 && G.ruta[0] === 'recepcion' && G.ruta[7] === 'eva', G.ruta);
+  ok('B11: el gestor tiene la ruta sugerida de las nueve actividades (la del ala, después de la EVA)', G.ruta.length === 9 && G.ruta[0] === 'recepcion' && G.ruta[7] === 'eva' && G.ruta[8] === 'ala_solar', G.ruta);
   // B05/B10: instrucciones en pasos cortos y debrief con POR QUÉ IMPORTA
   A.acciones.iniciarActividad('almacenamiento');
   const PI15 = A.panelInforme; PI15.redibujar();
@@ -1314,6 +1317,96 @@ async () => {
 def con_parametro(url, parametro):
     """Suma un parámetro a la dirección, tenga o no ya otros (?semilla=…)."""
     return url + ("&" if "?" in url else "?") + parametro
+
+
+MISION_ALA_JS = r"""async () => {
+  const A = window.artigas1, T = A.THREE, V = (x, y, z) => new T.Vector3(x, y, z);
+  A.renderer.setAnimationLoop(null);
+  A.sesion.bienvenidaVista = true; A.sesion.anonimo();
+  const G = A.gestor, M = A.mundoAla(), R = A.robotica(), B = A.brazo(), EV = A.eva;
+  const log = [];
+  const pasos = (n) => { for (let i = 0; i < n; i++) A.avanzar(1 / 72); };
+  const seg = (s) => pasos(Math.round(s * 72));
+  const act = () => G.obtener('ala_solar');
+  const estado = (t) => log.push([t, act().estado, act().hechos, act().errores, act().ultimoAviso, B.control.bloqueo]);
+  const esperarQuieto = (max = 40) => { let t = 0; seg(0.3); while (!B.control.quieto && t < max) { seg(0.5); t += 0.5; } return t; };
+  const cab = () => A.camera.getWorldPosition(V(0, 0, 0));
+  const llevar = (v) => { A.loco.teletransportar(A.rig.position.clone().add(v.clone().sub(cab()))); A.loco.velocidad.set(0, 0, 0); };
+  G.on && 0;
+  // ---- en la Cúpula
+  llevar(V(0, -1.95, 2.11)); pasos(5);
+  // sin trabar el ala (y antes de empezar la misión): el brazo se frena al entrar en lo que barre
+  B.control.irA(V(0.0, 2.95, -5.5), 0); esperarQuieto(20);
+  const sinTrabar = B.control.bloqueo; B.control.fijar(A.POSE_PLEGADO); B.control.choques = 0;
+  const bloqueadaAlInicio = G.impedimento('ala_solar');
+  G.obtener('ala_solar').estado = 'DISPONIBLE';   // como si ya hubiera hecho la EVA de práctica
+  R.mision.iniciar(); pasos(2); estado('inicio');
+  R.accion('ala'); pasos(2); estado('estacionando'); { let t = 0; while (!M.alaBloqueada && t < 60) { seg(1); t++; } log.push(['seg estacionar', t]); } estado('bloqueo');
+  const rep = M.unidades.repuesto, falla = M.unidades.falla;
+  const irA = (p, rumbo = 0) => { const m = B.control.irA(p, rumbo); return m; };
+  const ALTO = 0.17;
+  const g = M.agarreDe(rep);
+  log.push(['irA arriba repuesto', irA(g.clone().add(V(0, 0.25, 0)), 0)]); log.push(['quieto en', esperarQuieto()]); estado('sobre repuesto');
+  log.push(['irA agarre', irA(g.clone(), 0)]); esperarQuieto(); log.push(['alineacion', M.alineacion().distancia]);
+  log.push(['capturar', R.accion('capturar')]); pasos(2); estado('captura');
+  log.push(['irA subir', irA(B.control.pose.punta.clone().add(V(0, 0.3, 0)), 0)]); esperarQuieto();
+  const ent = A.SITIO_ALA ? A.SITIO_ALA.entrega : V(0.5, 3.18, -5.75);
+  log.push(['irA entrega', irA(A.SITIO_ALA.entrega.clone().add(V(0, ALTO, 0)), 0)]); esperarQuieto(); seg(0.5); estado('entrega');
+  // ---- caminata
+  llevar(V(0.85, 0, 2.11)); pasos(3);
+  log.push(['salir', EV.salir(cab())]); seg(4); estado('afuera');
+  llevar(V(0.45, 2.85, -6.0)); pasos(3);
+  // aflojar con la llave (directo sobre los bulones)
+  const posBulon = (u, i) => { u.flotante.malla.updateWorldMatrix(true, false); return A.BULONES[i].clone().applyMatrix4(u.flotante.malla.matrixWorld); };
+  for (let i = 0; i < 4; i++) { for (let k = 0; k < 72 * 1.6; k++) { M.usarLlave(1 / 72, posBulon(falla, i), true); A.avanzar(1 / 72); } }
+  estado('aflojado');
+  // desconectar con la mano vacía (grip)
+  const mano = { posicion: M.conector.position.clone(), cerrada: true, lado: 'right', gatillo: 0, ejes: [0, 0], botones: [] };
+  for (let k = 0; k < 72; k++) { M.usarConector(1 / 72, [mano]); A.avanzar(1 / 72); }
+  mano.cerrada = false; M.usarConector(1 / 72, [mano]); estado('desconectado');
+  // sacar la vieja con la mano (flotantes reales) y llevarla al soporte
+  const hand = { posicion: falla.flotante.posicion.clone().add(V(0.18, 0.05, 0)), cerrada: false, lado: 'right', gatillo: 0, ejes: [0, 0], botones: [] };
+  A.manosDePrueba.push(hand); pasos(2); hand.cerrada = true; pasos(3);
+  log.push(['tomada falla', !!falla.flotante.mano]);
+  const destino = (p) => p.clone().add(V(0.18, 0.05, 0));
+  for (let k = 0; k < 72 * 3; k++) { hand.posicion.lerp(destino(A.SITIO_ALA.soporte), 0.02); A.avanzar(1 / 72); }
+  seg(1.5); log.push(['falla cerca soporte', falla.flotante.posicion.distanceTo(A.SITIO_ALA.soporte)]);
+  hand.cerrada = false; pasos(3); estado('retirada');
+  // tomar el repuesto del brazo
+  hand.posicion.copy(rep.flotante.posicion).add(V(0.18, 0.05, 0)); pasos(3); hand.cerrada = true; pasos(3); estado('repuesto tomado');
+  for (let k = 0; k < 72 * 3; k++) { hand.posicion.lerp(destino(A.SITIO_ALA.puesto), 0.02); A.avanzar(1 / 72); }
+  seg(1.5); log.push(['rep cerca puesto', rep.flotante.posicion.distanceTo(A.SITIO_ALA.puesto)]);
+  hand.cerrada = false; pasos(3); estado('instalado');
+  A.manosDePrueba.length = 0;
+  // ajustar en cruz: primero un error de orden (bulón 2), después bien
+  M.usarLlave(1 / 72, posBulon(rep, 1), true); estado('error orden');
+  for (const i of A.ORDEN_CRUZ) {
+    let k = 0;
+    while (rep.bulones2.torque[i] < 24.5 && k < 72 * 6) { M.usarLlave(1 / 72, posBulon(rep, i), true); A.avanzar(1 / 72); k++; }
+    M.usarLlave(1 / 72, posBulon(rep, i), false); A.avanzar(1 / 72);
+  }
+  estado('ajustado');
+  mano.posicion.copy(M.conector.position); mano.cerrada = true;
+  for (let k = 0; k < 72; k++) { M.usarConector(1 / 72, [mano]); A.avanzar(1 / 72); }
+  estado('conectado');
+  log.push(['verificar', M.verificar()]); pasos(2); estado('verificado');
+  llevar(A.ESCLUSA.salida.clone()); pasos(3);
+  log.push(['entrar', EV.entrar(cab())]); seg(4); estado('adentro');
+  // ---- retorno con el brazo
+  llevar(V(0, -1.95, 2.11)); pasos(5);
+  log.push(['plegar desde entrega', R.accion('plegar')]); esperarQuieto();
+  const gf = M.agarreDe(falla);
+  log.push(['irA sobre falla', irA(gf.clone().add(V(0, 0.25, 0)), 0)]); esperarQuieto();
+  log.push(['irA agarre falla', irA(gf.clone(), 0)]); esperarQuieto();
+  log.push(['capturar falla', R.accion('capturar')]); pasos(2);
+  log.push(['subir', irA(B.control.pose.punta.clone().add(V(0, 0.35, 0)), 0)]); esperarQuieto();
+  const ret = A.SITIO_ALA.retorno;
+  log.push(['irA sobre retorno', irA(ret.clone().add(V(0, ALTO + 0.25, 0)), 0)]); esperarQuieto();
+  log.push(['irA retorno', irA(ret.clone().add(V(0, ALTO, 0)), 0)]); esperarQuieto();
+  log.push(['soltar', R.accion('soltar')]); pasos(2); estado('retorno');
+  R.accion('ala'); pasos(2); estado('desbloqueo');
+  return { bloqueadaAlInicio, sinTrabar, log, pasos: act().pasos.map((p) => [p.id, p.hecho]), resultado: act().resultado, potencia: M.potencia, choques: B.control.choques };
+}"""
 
 
 async def main():
@@ -1436,6 +1529,20 @@ async def main():
         res["R"].append({"nombre": "B15: con el código 55, lo que ya completó en este visor se restaura y desbloquea la EVA", "pasa": prog == {"antes": "BLOQUEADA", "mant": "COMPLETADA", "puntaje": 80, "eva": "DISPONIBLE"}, "dato": prog})
         res["R"].append({"fase": "Sprint 02 · acceso de depuración"})
         res["R"].append({"nombre": "B24: en un host no local no hay window.artigas1; con ?depurar sí, y la telemetría queda apagada", "pasa": sin == "undefined" and con == [None, "ninguno"], "dato": [sin, con]})
+        # misión del ala solar: de punta a punta, con el brazo, la caminata, los bulones y el retorno
+        pg7 = await b.new_page(viewport={"width": 320, "height": 180})
+        pg7.on("pageerror", lambda e: errs.append(str(e)))
+        await pg7.goto(os.environ.get("URL", "http://localhost:8765/artigas1/"))
+        await pg7.wait_for_function("!!window.artigas1", timeout=120000)
+        ala = await pg7.evaluate(MISION_ALA_JS)
+        await pg7.close()
+        pasos_ala = [p[1] for p in ala["pasos"]]
+        res["R"].append({"fase": "Misión del ala solar"})
+        res["R"].append({"nombre": "La misión pide primero la EVA de práctica", "pasa": "Primero completá" in ala["bloqueadaAlInicio"], "dato": ala["bloqueadaAlInicio"]})
+        res["R"].append({"nombre": "Con el ala girando, el brazo se frena al entrar en lo que barre", "pasa": "barrido" in ala["sinTrabar"], "dato": ala["sinTrabar"]})
+        res["R"].append({"nombre": "Los 15 pasos se completan en orden (bloqueo, brazo, EVA, bulones, conector, verificación, retorno)", "pasa": all(pasos_ala) and ala["resultado"]["completada"], "dato": {"hechos": sum(pasos_ala), "puntaje": ala["resultado"]["puntaje"]}})
+        res["R"].append({"nombre": "El error de orden en la cruz queda anotado y el brazo no choca", "pasa": ala["resultado"]["errores"] == 1 and ala["choques"] == 0, "dato": {"errores": ala["resultado"]["errores"], "choques": ala["choques"]}})
+        res["R"].append({"nombre": "Al final el ala vuelve a generar", "pasa": ala["potencia"] > 0, "dato": ala["potencia"]})
         mal = total = 0
         for r in res["R"]:
             if "fase" in r:
